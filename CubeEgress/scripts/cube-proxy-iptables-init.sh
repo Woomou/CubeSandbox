@@ -112,7 +112,7 @@ install_routing() {
         fi
     done
 
-    if ! ip route show table "${ROUTE_TABLE}" | grep -q "local 0.0.0.0/0 dev lo"; then
+    if ! ip route show table "${ROUTE_TABLE}" | grep -Eq '^local (default|0\.0\.0\.0/0) dev lo([[:space:]]|$)'; then
         ip route add local 0.0.0.0/0 dev lo table "${ROUTE_TABLE}"
     fi
 }
