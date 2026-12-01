@@ -67,7 +67,7 @@ static __always_inline bool session_policy_allowed(__u32 vm_ifindex, __u32 daddr
 		value = bpf_map_lookup_elem(inner_map, &key);
 		if (value && (value->expires_at_ns == 0 ||
 			      value->expires_at_ns > bpf_ktime_get_ns()))
-			return true;
+			return !(value->flags & NET_POLICY_FLAG_L7_REQUIRED);
 	}
 
 	inner_map = bpf_map_lookup_elem(&deny_out, &vm_ifindex);

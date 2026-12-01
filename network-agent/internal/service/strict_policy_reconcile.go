@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 var reconcileRestrictedRuntime = func(s *localService, ctx context.Context, state *managedState) error {
@@ -30,17 +31,37 @@ func (s *localService) reconcileRestrictedPolicy(ctx context.Context, req *Recon
 	}
 	actual := networkPolicyHash(old)
 	proposed := networkPolicyHash(req.CubeNetworkConfig)
+	resolved, err := resolveRestrictedHost(ctx, proposed)
+	if err != nil {
+		return nil, err
+	}
 	response := func(applied bool) *ReconcileNetworkResponse {
-		return &ReconcileNetworkResponse{SandboxID: state.SandboxID, NetworkHandle: state.NetworkHandle, Converged: applied, PolicyHash: networkPolicyHash(state.CubeNetworkConfig), ProposedPolicyHash: proposed, RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil}
+		active := state.RestrictedHostResolution
+		if !applied {
+			active = resolved
+		}
+		var ips []string
+		var expiry string
+		if active.valid(proposed) {
+			ips = append([]string(nil), active.IPs...)
+			expiry = active.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		return &ReconcileNetworkResponse{ResolvedPublicIPs: ips, ResolutionHash: active.hash(), ResolutionExpiresAt: expiry, SandboxID: state.SandboxID, NetworkHandle: state.NetworkHandle, Converged: applied, PolicyHash: networkPolicyHash(state.CubeNetworkConfig), ProposedPolicyHash: proposed, RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil}
 	}
 	if req.ExpectedPolicyHash != actual {
-		if actual == proposed && !req.DryRun {
+		if actual == proposed && !req.DryRun && state.RestrictedHostResolution.valid(proposed) && state.RestrictedHostResolution.hash() == resolved.hash() && req.ExpectedResolutionHash == resolved.hash() {
 			return response(true), nil
 		}
 		return nil, fmt.Errorf("network policy changed; preview again")
 	}
 	if req.DryRun {
 		return response(false), nil
+	}
+	if req.ExpectedResolutionHash != resolved.hash() {
+		return nil, fmt.Errorf("controlled resolution changed; preview again")
+	}
+	if actual == proposed && state.RestrictedHostResolution.valid(proposed) && state.RestrictedHostResolution.hash() == resolved.hash() && time.Until(state.RestrictedHostResolution.ExpiresAt) > 30*time.Second {
+		return response(true), nil
 	}
 	if s.egress == nil || !s.egress.Configured() {
 		return nil, fmt.Errorf("HTTPS enforcement is unavailable")
@@ -50,6 +71,7 @@ func (s *localService) reconcileRestrictedPolicy(ctx context.Context, req *Recon
 		return nil, fmt.Errorf("strict HTTPS proxy feature unavailable")
 	}
 	candidate := *state
+	candidate.RestrictedHostResolution = resolved
 	candidate.CubeNetworkConfig = cloneCubeNetworkConfig(req.CubeNetworkConfig)
 	candidate.pendingEgressPush = false
 	candidate.policyKnown = true

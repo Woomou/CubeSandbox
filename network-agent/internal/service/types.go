@@ -38,31 +38,35 @@ type ReleaseNetworkResponse struct {
 }
 
 type ReconcileNetworkRequest struct {
-	ExpectedPolicyHash string             `json:"expectedPolicyHash,omitempty"`
-	DryRun             bool               `json:"dryRun,omitempty"`
-	SandboxID          string             `json:"sandboxID,omitempty"`
-	NetworkHandle      string             `json:"networkHandle,omitempty"`
-	IdempotencyKey     string             `json:"idempotencyKey,omitempty"`
-	Interfaces         []Interface        `json:"interfaces,omitempty"`
-	Routes             []Route            `json:"routes,omitempty"`
-	ARPNeighbors       []ARPNeighbor      `json:"arpNeighbors,omitempty"`
-	PortMappings       []PortMapping      `json:"portMappings,omitempty"`
-	CubeNetworkConfig  *CubeNetworkConfig `json:"cubeNetworkConfig,omitempty"`
-	PersistMetadata    map[string]string  `json:"persistMetadata,omitempty"`
+	ExpectedResolutionHash string             `json:"expectedResolutionHash,omitempty"`
+	ExpectedPolicyHash     string             `json:"expectedPolicyHash,omitempty"`
+	DryRun                 bool               `json:"dryRun,omitempty"`
+	SandboxID              string             `json:"sandboxID,omitempty"`
+	NetworkHandle          string             `json:"networkHandle,omitempty"`
+	IdempotencyKey         string             `json:"idempotencyKey,omitempty"`
+	Interfaces             []Interface        `json:"interfaces,omitempty"`
+	Routes                 []Route            `json:"routes,omitempty"`
+	ARPNeighbors           []ARPNeighbor      `json:"arpNeighbors,omitempty"`
+	PortMappings           []PortMapping      `json:"portMappings,omitempty"`
+	CubeNetworkConfig      *CubeNetworkConfig `json:"cubeNetworkConfig,omitempty"`
+	PersistMetadata        map[string]string  `json:"persistMetadata,omitempty"`
 }
 
 type ReconcileNetworkResponse struct {
-	PolicyHash         string            `json:"policyHash,omitempty"`
-	ProposedPolicyHash string            `json:"proposedPolicyHash,omitempty"`
-	RestrictedHTTPS    bool              `json:"restrictedHTTPS"`
-	SandboxID          string            `json:"sandboxID,omitempty"`
-	NetworkHandle      string            `json:"networkHandle,omitempty"`
-	Converged          bool              `json:"converged,omitempty"`
-	Interfaces         []Interface       `json:"interfaces,omitempty"`
-	Routes             []Route           `json:"routes,omitempty"`
-	ARPNeighbors       []ARPNeighbor     `json:"arpNeighbors,omitempty"`
-	PortMappings       []PortMapping     `json:"portMappings,omitempty"`
-	PersistMetadata    map[string]string `json:"persistMetadata,omitempty"`
+	ResolutionHash      string            `json:"resolutionHash,omitempty"`
+	ResolvedPublicIPs   []string          `json:"resolvedPublicIPs,omitempty"`
+	ResolutionExpiresAt string            `json:"resolutionExpiresAt,omitempty"`
+	PolicyHash          string            `json:"policyHash,omitempty"`
+	ProposedPolicyHash  string            `json:"proposedPolicyHash,omitempty"`
+	RestrictedHTTPS     bool              `json:"restrictedHTTPS"`
+	SandboxID           string            `json:"sandboxID,omitempty"`
+	NetworkHandle       string            `json:"networkHandle,omitempty"`
+	Converged           bool              `json:"converged,omitempty"`
+	Interfaces          []Interface       `json:"interfaces,omitempty"`
+	Routes              []Route           `json:"routes,omitempty"`
+	ARPNeighbors        []ARPNeighbor     `json:"arpNeighbors,omitempty"`
+	PortMappings        []PortMapping     `json:"portMappings,omitempty"`
+	PersistMetadata     map[string]string `json:"persistMetadata,omitempty"`
 }
 
 type GetNetworkRequest struct {
@@ -71,16 +75,19 @@ type GetNetworkRequest struct {
 }
 
 type GetNetworkResponse struct {
-	PolicyHash         string            `json:"policyHash,omitempty"`
-	ProposedPolicyHash string            `json:"proposedPolicyHash,omitempty"`
-	RestrictedHTTPS    bool              `json:"restrictedHTTPS"`
-	SandboxID          string            `json:"sandboxID,omitempty"`
-	NetworkHandle      string            `json:"networkHandle,omitempty"`
-	Interfaces         []Interface       `json:"interfaces,omitempty"`
-	Routes             []Route           `json:"routes,omitempty"`
-	ARPNeighbors       []ARPNeighbor     `json:"arpNeighbors,omitempty"`
-	PortMappings       []PortMapping     `json:"portMappings,omitempty"`
-	PersistMetadata    map[string]string `json:"persistMetadata,omitempty"`
+	ResolutionHash      string            `json:"resolutionHash,omitempty"`
+	ResolvedPublicIPs   []string          `json:"resolvedPublicIPs,omitempty"`
+	ResolutionExpiresAt string            `json:"resolutionExpiresAt,omitempty"`
+	PolicyHash          string            `json:"policyHash,omitempty"`
+	ProposedPolicyHash  string            `json:"proposedPolicyHash,omitempty"`
+	RestrictedHTTPS     bool              `json:"restrictedHTTPS"`
+	SandboxID           string            `json:"sandboxID,omitempty"`
+	NetworkHandle       string            `json:"networkHandle,omitempty"`
+	Interfaces          []Interface       `json:"interfaces,omitempty"`
+	Routes              []Route           `json:"routes,omitempty"`
+	ARPNeighbors        []ARPNeighbor     `json:"arpNeighbors,omitempty"`
+	PortMappings        []PortMapping     `json:"portMappings,omitempty"`
+	PersistMetadata     map[string]string `json:"persistMetadata,omitempty"`
 }
 
 type ListNetworksRequest struct{}

@@ -68,10 +68,13 @@ static int tcp_nat_proxy(struct __sk_buff *skb, struct ethhdr *l2, struct iphdr 
 	return bpf_redirect(mvm_port->ifindex, 0);
 }
 
-static __always_inline struct nat_session *lookup_session(const struct session_key *ikey)
+static __always_inline struct nat_session *lookup_session(struct __sk_buff *skb, const struct session_key *ikey)
 {
 	struct ingress_session *isess;
+ struct nat_session *sess;
+ struct mvm_meta *meta;
 	struct session_key key = {};
+ nat_cb_set(skb,NAT_CB_OK);
 
 	isess = bpf_map_lookup_elem(&ingress_sessions, ikey);
 	if (!isess)
@@ -83,7 +86,15 @@ static __always_inline struct nat_session *lookup_session(const struct session_k
 	key.dst_port = ikey->src_port;
 	key.version = isess->version;
 	key.protocol = ikey->protocol;
-	return bpf_map_lookup_elem(&egress_sessions, &key);
+	sess=bpf_map_lookup_elem(&egress_sessions,&key);
+ if (!sess) return NULL;
+ meta=bpf_map_lookup_elem(&ifindex_to_mvmmeta,&sess->vm_ifindex);
+ if (!meta || meta->version!=isess->version || meta->ip!=sess->vm_ip ||
+     !session_policy_allowed(sess->vm_ifindex,ikey->src_ip)) {
+  nat_cb_set(skb,NAT_CB_DENIED_BY_POLICY);
+  return NULL;
+ }
+ return sess;
 }
 
 static int tcp_nat_session(struct __sk_buff *skb, struct ethhdr *l2, struct iphdr *l3, struct tcphdr *l4)
@@ -104,9 +115,9 @@ static int tcp_nat_session(struct __sk_buff *skb, struct ethhdr *l2, struct iphd
 	key.dst_port = l4->dest;
 	key.version = 0;
 	key.protocol = l3->protocol;
-	sess = lookup_session(&key);
+	sess = lookup_session(skb, &key);
 	if (!sess)
-		return TC_ACT_OK;
+		return nat_cb_get(skb)==NAT_CB_DENIED_BY_POLICY ? TC_ACT_SHOT : TC_ACT_OK;
 
 	/* update session */
 	now = bpf_ktime_get_ns();
@@ -240,9 +251,9 @@ static int udp_nat_session(struct __sk_buff *skb, struct ethhdr *l2, struct iphd
 	key.dst_port = l4->dest;
 	key.version = 0;
 	key.protocol = IPPROTO_UDP;
-	sess = lookup_session(&key);
+	sess = lookup_session(skb, &key);
 	if (!sess)
-		return TC_ACT_OK;
+		return nat_cb_get(skb)==NAT_CB_DENIED_BY_POLICY ? TC_ACT_SHOT : TC_ACT_OK;
 
 	/* DNS replies need IP-learning before reverse NAT. The handler walks
 	 * up to DNS_MAX_RESPONSE_ANSWERS RRs and inlining it here pushes the
@@ -303,9 +314,9 @@ static int icmp_nat_session(struct __sk_buff *skb, struct ethhdr *l2, struct iph
 	key.dst_port = l4->un.echo.id; /* the SNAT identifier we assigned */
 	key.version = 0;
 	key.protocol = IPPROTO_ICMP;
-	sess = lookup_session(&key);
+	sess = lookup_session(skb, &key);
 	if (!sess)
-		return TC_ACT_OK;
+		return nat_cb_get(skb)==NAT_CB_DENIED_BY_POLICY ? TC_ACT_SHOT : TC_ACT_OK;
 
 	/* update session */
 	now = bpf_ktime_get_ns();
@@ -480,9 +491,9 @@ int dns_response_finish_prog(struct __sk_buff *skb)
 	key.dst_port = l4->dest;
 	key.version = 0;
 	key.protocol = IPPROTO_UDP;
-	sess = lookup_session(&key);
+	sess = lookup_session(skb, &key);
 	if (!sess)
-		return TC_ACT_OK;
+		return nat_cb_get(skb)==NAT_CB_DENIED_BY_POLICY ? TC_ACT_SHOT : TC_ACT_OK;
 
 	now = bpf_ktime_get_ns();
 	update_udp_session(IP_CT_DIR_REPLY, sess, now);

@@ -14,17 +14,18 @@ import (
 )
 
 type persistedState struct {
-	SandboxID         string             `json:"sandboxID"`
-	NetworkHandle     string             `json:"networkHandle"`
-	TapName           string             `json:"tapName"`
-	TapIfIndex        int                `json:"tapIfIndex"`
-	SandboxIP         string             `json:"sandboxIP"`
-	Interfaces        []Interface        `json:"interfaces"`
-	Routes            []Route            `json:"routes"`
-	ARPNeighbors      []ARPNeighbor      `json:"arpNeighbors"`
-	PortMappings      []PortMapping      `json:"portMappings"`
-	CubeNetworkConfig *CubeNetworkConfig `json:"-"`
-	PersistMetadata   map[string]string  `json:"persistMetadata"`
+	RestrictedHostResolution *restrictedHostResolution `json:"restrictedHostResolution,omitempty"`
+	SandboxID                string                    `json:"sandboxID"`
+	NetworkHandle            string                    `json:"networkHandle"`
+	TapName                  string                    `json:"tapName"`
+	TapIfIndex               int                       `json:"tapIfIndex"`
+	SandboxIP                string                    `json:"sandboxIP"`
+	Interfaces               []Interface               `json:"interfaces"`
+	Routes                   []Route                   `json:"routes"`
+	ARPNeighbors             []ARPNeighbor             `json:"arpNeighbors"`
+	PortMappings             []PortMapping             `json:"portMappings"`
+	CubeNetworkConfig        *CubeNetworkConfig        `json:"-"`
+	PersistMetadata          map[string]string         `json:"persistMetadata"`
 }
 
 // persistedStateOnDisk is the wire layout used by stateStore.
@@ -37,35 +38,37 @@ type persistedState struct {
 //
 // Drop the legacy field one release after this lands.
 type persistedStateOnDisk struct {
-	SandboxID           string             `json:"sandboxID"`
-	NetworkHandle       string             `json:"networkHandle"`
-	TapName             string             `json:"tapName"`
-	TapIfIndex          int                `json:"tapIfIndex"`
-	SandboxIP           string             `json:"sandboxIP"`
-	Interfaces          []Interface        `json:"interfaces"`
-	Routes              []Route            `json:"routes"`
-	ARPNeighbors        []ARPNeighbor      `json:"arpNeighbors"`
-	PortMappings        []PortMapping      `json:"portMappings"`
-	CubeNetworkConfig   *CubeNetworkConfig `json:"cubeNetworkConfig,omitempty"`
-	LegacyCubeVSContext *CubeNetworkConfig `json:"cubevsContext,omitempty"` // TODO: remove after one release
-	PersistMetadata     map[string]string  `json:"persistMetadata"`
+	RestrictedHostResolution *restrictedHostResolution `json:"restrictedHostResolution,omitempty"`
+	SandboxID                string                    `json:"sandboxID"`
+	NetworkHandle            string                    `json:"networkHandle"`
+	TapName                  string                    `json:"tapName"`
+	TapIfIndex               int                       `json:"tapIfIndex"`
+	SandboxIP                string                    `json:"sandboxIP"`
+	Interfaces               []Interface               `json:"interfaces"`
+	Routes                   []Route                   `json:"routes"`
+	ARPNeighbors             []ARPNeighbor             `json:"arpNeighbors"`
+	PortMappings             []PortMapping             `json:"portMappings"`
+	CubeNetworkConfig        *CubeNetworkConfig        `json:"cubeNetworkConfig,omitempty"`
+	LegacyCubeVSContext      *CubeNetworkConfig        `json:"cubevsContext,omitempty"` // TODO: remove after one release
+	PersistMetadata          map[string]string         `json:"persistMetadata"`
 }
 
 func (s *persistedState) MarshalJSON() ([]byte, error) {
 	// Dual-write: emit both keys so a rollback keeps reading the state file.
 	disk := persistedStateOnDisk{
-		SandboxID:           s.SandboxID,
-		NetworkHandle:       s.NetworkHandle,
-		TapName:             s.TapName,
-		TapIfIndex:          s.TapIfIndex,
-		SandboxIP:           s.SandboxIP,
-		Interfaces:          s.Interfaces,
-		Routes:              s.Routes,
-		ARPNeighbors:        s.ARPNeighbors,
-		PortMappings:        s.PortMappings,
-		CubeNetworkConfig:   s.CubeNetworkConfig,
-		LegacyCubeVSContext: s.CubeNetworkConfig,
-		PersistMetadata:     s.PersistMetadata,
+		RestrictedHostResolution: s.RestrictedHostResolution,
+		SandboxID:                s.SandboxID,
+		NetworkHandle:            s.NetworkHandle,
+		TapName:                  s.TapName,
+		TapIfIndex:               s.TapIfIndex,
+		SandboxIP:                s.SandboxIP,
+		Interfaces:               s.Interfaces,
+		Routes:                   s.Routes,
+		ARPNeighbors:             s.ARPNeighbors,
+		PortMappings:             s.PortMappings,
+		CubeNetworkConfig:        s.CubeNetworkConfig,
+		LegacyCubeVSContext:      s.CubeNetworkConfig,
+		PersistMetadata:          s.PersistMetadata,
 	}
 	return json.Marshal(&disk)
 }
@@ -75,6 +78,7 @@ func (s *persistedState) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &disk); err != nil {
 		return err
 	}
+	s.RestrictedHostResolution = disk.RestrictedHostResolution
 	s.SandboxID = disk.SandboxID
 	s.NetworkHandle = disk.NetworkHandle
 	s.TapName = disk.TapName

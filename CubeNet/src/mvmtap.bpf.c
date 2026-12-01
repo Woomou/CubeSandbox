@@ -449,6 +449,8 @@ static __always_inline __u32 do_icmp_nat(struct __sk_buff *skb, struct mvm_meta 
 
 	if (!__pull_headers_icmp(skb, &l2, &l3, &l4))
 		return 0;
+	if (!session_policy_allowed(skb->ingress_ifindex, l3->daddr))
+		return 0;
 
 	/* Only handle Echo Request outbound; drop other ICMP types */
 	if (l4->type != ICMP_ECHO)
@@ -551,6 +553,8 @@ static __always_inline __u32 do_udp_nat_inline(struct __sk_buff *skb,
 	bool ok;
 
 	if (!__pull_headers_udp(skb, &l2, &l3, &l4))
+		return 0;
+	if (!session_policy_allowed(skb->ingress_ifindex, l3->daddr))
 		return 0;
 
 	now = bpf_ktime_get_ns();
@@ -694,6 +698,8 @@ static __always_inline __u64 do_tcp_nat(struct __sk_buff *skb, struct mvm_meta *
 
 	if (!__pull_headers(skb, &l2, &l3, &l4))
 		return TCP_NAT_DROP;
+	if (!session_policy_allowed(skb->ingress_ifindex, l3->daddr))
+		return TCP_NAT_RESET;
 
 	now = bpf_ktime_get_ns();
 	syn = l4->syn;
@@ -975,6 +981,19 @@ int from_cube(struct __sk_buff *skb)
 		return bpf_redirect(cubegw0_ifindex, BPF_F_INGRESS);
 	}
 
+
+	/* Re-evaluate policy for every packet, before existing socket/NAT fast
+	 * paths. L7 entries never authorize ordinary TCP/UDP/ICMP NAT. */
+	if (proto == IPPROTO_TCP && __pull_headers(skb, &l2, &l3, &l4) &&
+	    should_redirect_to_l7_proxy(ifindex, daddr, l4))
+		return bpf_redirect(cubegw0_ifindex, BPF_F_INGRESS);
+	if (!session_policy_allowed(ifindex, daddr)) {
+		if (proto == IPPROTO_TCP)
+			return tcp_reply_reset(skb, ifindex);
+		return TC_ACT_SHOT;
+	}
+
+
 	if (proto == IPPROTO_TCP) {
 		if (!__pull_headers(skb, &l2, &l3, &l4))
 			return TC_ACT_SHOT;
@@ -993,6 +1012,8 @@ int from_cube(struct __sk_buff *skb)
 			return bpf_redirect(nodenic_ifindex, 0);
 		}
 	}
+
+
 
 	if (proto == IPPROTO_TCP &&
 	    __pull_headers(skb, &l2, &l3, &l4) &&
@@ -1035,8 +1056,6 @@ int from_cube(struct __sk_buff *skb)
 	if (proto == IPPROTO_TCP) {
 		if (!__pull_headers(skb, &l2, &l3, &l4))
 			return TC_ACT_SHOT;
-		if (should_redirect_to_l7_proxy(ifindex, daddr, l4))
-			return bpf_redirect(cubegw0_ifindex, BPF_F_INGRESS);
 		tcp_ret = do_tcp_nat(skb, mvm_meta);
 		if (TCP_NAT_STATUS(tcp_ret) == TCP_NAT_OK)
 			return bpf_redirect(TCP_NAT_IFINDEX(tcp_ret), egress_redirect_flags);

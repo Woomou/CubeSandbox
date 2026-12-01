@@ -15,9 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test exact HTTPS policy and compensation
         run: |
-          docker run --rm -v "$PWD:/workspace" -w /workspace ghcr.io/tencentcloud/cubesandbox-builder:ubuntu2004 bash -ec '
+          docker run --rm --privileged -v "$PWD:/workspace" -w /workspace ghcr.io/tencentcloud/cubesandbox-builder:ubuntu2004 bash -ec '
             export GOARCH=amd64
             make -C CubeNet/cubevs gen
+            (cd CubeNet/cubevs && RE8CH_REQUIRE_BPF_TEST=1 go test ./... -count=1)
             cd network-agent
             go test ./internal/cubeegress ./internal/service -count=1
           '
