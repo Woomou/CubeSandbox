@@ -38,8 +38,10 @@ jobs:
       matrix:
         include:
           - component: network-agent
+            context: .
             dockerfile: network-agent/Dockerfile
           - component: cube-egress
+            context: CubeEgress
             dockerfile: CubeEgress/Dockerfile.re8ch
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +57,7 @@ jobs:
       - uses: docker/build-push-action@v6
         id: build
         with:
-          context: .
+          context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: true

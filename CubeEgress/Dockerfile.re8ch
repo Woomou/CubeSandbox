@@ -1,3 +1,3 @@
 # v0.6 runtime ABI; only reviewed Lua enforcement changes are overlaid.
 FROM cube-sandbox-int.tencentcloudcr.com/cube-sandbox/cube-egress:v0.6.0@sha256:ed5aa4b192b364469ca483b4c9e319949e407a2e3446a5f7f36fdc237eeb9e4b
-COPY CubeEgress/lua/ /usr/local/openresty/nginx/lua/
+COPY lua/ /usr/local/openresty/nginx/lua/
