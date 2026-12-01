@@ -138,7 +138,7 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 		Ifindex    uint32
 		ListenPort uint16
 		Reserved   uint16
-	}{index, 12345<<8 | 12345>>8, 0}
+	}{index, 49983<<8 | 49983>>8, 0}
 	if err := collection.Maps["local_port_mapping"].Put(mapping, uint16(0x501f)); err != nil {
 		t.Fatal(err)
 	}

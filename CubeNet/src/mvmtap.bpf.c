@@ -982,17 +982,6 @@ int from_cube(struct __sk_buff *skb)
 	}
 
 
-	/* Re-evaluate policy for every packet, before existing socket/NAT fast
-	 * paths. L7 entries never authorize ordinary TCP/UDP/ICMP NAT. */
-	if (proto == IPPROTO_TCP && __pull_headers(skb, &l2, &l3, &l4) &&
-	    should_redirect_to_l7_proxy(ifindex, daddr, l4))
-		return bpf_redirect(cubegw0_ifindex, BPF_F_INGRESS);
-	if (!session_policy_allowed(ifindex, daddr)) {
-		if (proto == IPPROTO_TCP)
-			return tcp_reply_reset(skb, ifindex);
-		return TC_ACT_SHOT;
-	}
-
 
 	if (proto == IPPROTO_TCP) {
 		if (!__pull_headers(skb, &l2, &l3, &l4))
@@ -1013,6 +1002,18 @@ int from_cube(struct __sk_buff *skb)
 		}
 	}
 
+
+
+	/* Re-evaluate policy for every packet, after native port-mapped
+	 * control replies and before existing ordinary socket/NAT fast paths. L7 entries never authorize ordinary TCP/UDP/ICMP NAT. */
+	if (proto == IPPROTO_TCP && __pull_headers(skb, &l2, &l3, &l4) &&
+	    should_redirect_to_l7_proxy(ifindex, daddr, l4))
+		return bpf_redirect(cubegw0_ifindex, BPF_F_INGRESS);
+	if (!session_policy_allowed(ifindex, daddr)) {
+		if (proto == IPPROTO_TCP)
+			return tcp_reply_reset(skb, ifindex);
+		return TC_ACT_SHOT;
+	}
 
 
 	if (proto == IPPROTO_TCP &&
