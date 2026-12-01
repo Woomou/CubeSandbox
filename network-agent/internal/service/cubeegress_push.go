@@ -76,6 +76,7 @@ func toMatchInput(m *EgressRuleMatch) *cubeegress.MatchInput {
 	}
 	return &cubeegress.MatchInput{
 		SNI:    m.SNI,
+		Port:   m.Port,
 		Host:   m.Host,
 		Method: append([]string(nil), m.Method...),
 		Path:   m.Path,
@@ -168,6 +169,8 @@ func (s *localService) deleteEgressForState(ctx context.Context, sandboxID, sand
 // push so the state map can't change underneath us; the actual HTTP
 // call happens with the lock released to avoid blocking the data plane.
 func (s *localService) retryPendingEgressPushes() {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	if s.egress == nil || !s.egress.Configured() {
 		return
 	}

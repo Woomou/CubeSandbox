@@ -164,6 +164,7 @@ local function h_health()
 
     return send_json(200, {
         status            = "ok",
+        strict_https_port = true,
         bootstrap_status  = bootstrap_status,
         policy_count      = policy.count(),
         version           = version_info.version,
