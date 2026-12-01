@@ -19,7 +19,12 @@ var lookupRestrictedHost = func(ctx context.Context) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip4", restrictedToolsHost)
 }
 
+var lookupRestrictedJMAPHost = func(ctx context.Context) ([]net.IP, error) {
+	return net.DefaultResolver.LookupIP(ctx, "ip4", restrictedJMAPHost)
+}
+
 type restrictedHostResolution struct {
+	JMAPIPs    []string  `json:"jmapIPs,omitempty"`
 	Host       string    `json:"host"`
 	PolicyHash string    `json:"policyHash"`
 	IPs        []string  `json:"ips"`
@@ -30,25 +35,56 @@ func (r *restrictedHostResolution) hash() string {
 	if r == nil {
 		return ""
 	}
-	data, _ := json.Marshal([]interface{}{r.Host, r.PolicyHash, r.IPs})
+	parts := []interface{}{r.Host, r.PolicyHash, r.IPs}
+	if len(r.JMAPIPs) > 0 {
+		parts = append(parts, restrictedJMAPHost, r.JMAPIPs)
+	}
+	data, _ := json.Marshal(parts)
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 func (r *restrictedHostResolution) valid(policy string) bool {
-	if r == nil || r.Host != restrictedToolsHost || r.PolicyHash != policy || !r.ExpiresAt.After(time.Now()) || time.Until(r.ExpiresAt) > restrictedResolutionTTL || len(r.IPs) == 0 || len(r.IPs) > 4 {
+	if r == nil || r.Host != restrictedToolsHost || r.PolicyHash != policy || !r.ExpiresAt.After(time.Now()) || time.Until(r.ExpiresAt) > restrictedResolutionTTL || len(r.IPs) == 0 || len(r.IPs) > 4 || len(r.JMAPIPs) > 4 {
 		return false
 	}
-	for _, ip := range r.IPs {
+	for _, ip := range append(append([]string(nil), r.IPs...), r.JMAPIPs...) {
 		if !cubevs.PublicIPv4(ip) {
 			return false
 		}
 	}
 	return true
 }
-func resolveRestrictedHost(ctx context.Context, policy string) (*restrictedHostResolution, error) {
+func (r *restrictedHostResolution) validFor(cfg *CubeNetworkConfig) bool {
+	return validateRestrictedHTTPSPolicy(cfg) == nil && r.valid(networkPolicyHash(cfg)) && (len(cfg.Rules) == 3) == (len(r.JMAPIPs) > 0)
+}
+func (r *restrictedHostResolution) hosts() map[string][]string {
+	if r == nil {
+		return nil
+	}
+	out := map[string][]string{restrictedToolsHost: append([]string(nil), r.IPs...)}
+	if len(r.JMAPIPs) > 0 {
+		out[restrictedJMAPHost] = append([]string(nil), r.JMAPIPs...)
+	}
+	return out
+}
+func resolveRestrictedHost(ctx context.Context, policy string, configs ...*CubeNetworkConfig) (*restrictedHostResolution, error) {
+	tools, err := resolveRestrictedIPs(ctx, lookupRestrictedHost)
+	if err != nil {
+		return nil, err
+	}
+	result := &restrictedHostResolution{Host: restrictedToolsHost, PolicyHash: policy, IPs: tools, ExpiresAt: time.Now().Add(restrictedResolutionTTL)}
+	if len(configs) > 0 && len(configs[0].Rules) == 3 {
+		result.JMAPIPs, err = resolveRestrictedIPs(ctx, lookupRestrictedJMAPHost)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+func resolveRestrictedIPs(ctx context.Context, lookup func(context.Context) ([]net.IP, error)) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	ips, err := lookupRestrictedHost(ctx)
+	ips, err := lookup(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("controlled host resolution unavailable")
 	}
@@ -68,12 +104,20 @@ func resolveRestrictedHost(ctx context.Context, policy string) (*restrictedHostR
 		values = append(values, value)
 	}
 	sort.Strings(values)
-	return &restrictedHostResolution{Host: restrictedToolsHost, PolicyHash: policy, IPs: values, ExpiresAt: time.Now().Add(restrictedResolutionTTL)}, nil
+	return values, nil
 }
 func addResolutionToOptions(opts *cubevs.MVMOptions, cfg *CubeNetworkConfig, r *restrictedHostResolution) {
-	if validateRestrictedHTTPSPolicy(cfg) != nil || !r.valid(networkPolicyHash(cfg)) {
+	if !r.validFor(cfg) {
 		return
 	}
-	opts.ResolvedL7IPs = append([]string(nil), r.IPs...)
+	opts.ResolvedL7IPs = nil
+	set := map[string]bool{}
+	for _, ip := range append(append([]string(nil), r.IPs...), r.JMAPIPs...) {
+		set[ip] = true
+	}
+	for ip := range set {
+		opts.ResolvedL7IPs = append(opts.ResolvedL7IPs, ip)
+	}
+	sort.Strings(opts.ResolvedL7IPs)
 	opts.ResolvedL7TTL = time.Until(r.ExpiresAt)
 }

@@ -26,7 +26,7 @@ func restrictedResolvedEntries(opts MVMOptions) ([]allowOutPolicyEntry, error) {
 	if len(opts.ResolvedL7IPs) == 0 {
 		return nil, nil
 	}
-	if len(opts.ResolvedL7IPs) > 4 || opts.ResolvedL7TTL <= 0 || opts.ResolvedL7TTL > 120*time.Second || opts.AllowInternetAccess == nil || *opts.AllowInternetAccess || opts.AllowOut != nil && len(*opts.AllowOut) != 0 || opts.L7AllowOut == nil || len(*opts.L7AllowOut) != 1 || (*opts.L7AllowOut)[0] != "tools.service.re8ch.com" {
+	if len(opts.ResolvedL7IPs) > 8 || opts.ResolvedL7TTL <= 0 || opts.ResolvedL7TTL > 120*time.Second || opts.AllowInternetAccess == nil || *opts.AllowInternetAccess || opts.AllowOut != nil && len(*opts.AllowOut) != 0 || !qualifiedRestrictedHosts(opts.L7AllowOut) {
 		return nil, fmt.Errorf("unqualified restricted host resolution")
 	}
 	now, err := currentNS()
@@ -47,4 +47,18 @@ func restrictedResolvedEntries(opts MVMOptions) ([]allowOutPolicyEntry, error) {
 		result = append(result, entry)
 	}
 	return result, nil
+}
+
+func qualifiedRestrictedHosts(hosts *[]string) bool {
+	if hosts == nil || (len(*hosts) != 1 && len(*hosts) != 2) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, host := range *hosts {
+		if (host != "tools.service.re8ch.com" && host != "id.re8ch.com") || seen[host] {
+			return false
+		}
+		seen[host] = true
+	}
+	return seen["tools.service.re8ch.com"]
 }

@@ -52,3 +52,44 @@ func TestStrictPolicyFingerprintBindsPort(t *testing.T) {
 		t.Fatal("port not bound to policy hash")
 	}
 }
+
+func strictJMAPPolicyFixture() *CubeNetworkConfig {
+	cfg := strictPolicyFixture()
+	extra := cloneCubeNetworkConfig(cfg).Rules[0]
+	extra.Name = "jmap-https"
+	host := restrictedJMAPHost
+	extra.Match.SNI = &host
+	extra.Match.Host = &host
+	cfg.Rules = []*EgressRule{cfg.Rules[0], extra, cfg.Rules[1]}
+	return cfg
+}
+func TestStrictJMAPPolicyOnlyAddsExactHTTPSHost(t *testing.T) {
+	if err := validateRestrictedHTTPSPolicy(strictJMAPPolicyFixture()); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"mail.re8ch.com", "example.com", "*.re8ch.com", "id.re8ch.com.evil.test", "evil.id.re8ch.com", "10.0.0.1", "198.20.153.89", "id.re8ch.com:443"} {
+		cfg := strictJMAPPolicyFixture()
+		cfg.Rules[1].Match.SNI = &host
+		cfg.Rules[1].Match.Host = &host
+		if validateRestrictedHTTPSPolicy(cfg) == nil {
+			t.Fatal("expanded JMAP host accepted", host)
+		}
+	}
+	for _, port := range []uint16{25, 80, 465, 587, 993, 8443} {
+		cfg := strictJMAPPolicyFixture()
+		cfg.Rules[1].Match.Port = &port
+		if validateRestrictedHTTPSPolicy(cfg) == nil {
+			t.Fatal("non-HTTPS JMAP port accepted", port)
+		}
+	}
+	cfg := strictJMAPPolicyFixture()
+	cfg.Rules[1].Match.Host = cfg.Rules[0].Match.Host
+	if validateRestrictedHTTPSPolicy(cfg) == nil {
+		t.Fatal("mismatched SNI/Host accepted")
+	}
+	cfg = strictJMAPPolicyFixture()
+	cfg.Rules[2].Action.Allow = true
+	if validateRestrictedHTTPSPolicy(cfg) == nil {
+		t.Fatal("catch-all allow accepted")
+	}
+}
