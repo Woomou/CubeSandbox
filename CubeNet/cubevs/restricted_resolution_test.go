@@ -47,3 +47,24 @@ func TestRestrictedResolvedL7EntriesHaveTTLAndNoOrdinaryIPAllow(t *testing.T) {
 		})
 	}
 }
+
+func TestJMAPResolvedAddressesRemainL7Only(t *testing.T) {
+	no := false
+	hosts := []string{"tools.service.re8ch.com", "id.re8ch.com"}
+	opts := MVMOptions{AllowInternetAccess: &no, L7AllowOut: &hosts, ResolvedL7IPs: []string{"1.1.1.1", "8.8.8.8"}, ResolvedL7TTL: time.Minute}
+	plan, err := buildNetPolicyPlan(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range plan.allowOutEntries {
+		if entry.flags != netPolicyFlagL7Required || entry.expiresAtNS == 0 {
+			t.Fatal("JMAP became ordinary IP allowance")
+		}
+	}
+	for _, bad := range [][]string{{"id.re8ch.com"}, {"tools.service.re8ch.com", "mail.re8ch.com"}, {"tools.service.re8ch.com", "*.re8ch.com"}, {"tools.service.re8ch.com", "id.re8ch.com", "example.com"}, {"tools.service.re8ch.com", "tools.service.re8ch.com"}} {
+		opts.L7AllowOut = &bad
+		if _, err := buildNetPolicyPlan(opts); err == nil {
+			t.Fatal("unqualified host set accepted", bad)
+		}
+	}
+}

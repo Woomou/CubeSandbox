@@ -146,3 +146,95 @@ func TestControlledResolutionCompensationSurvivesCallerCancellation(t *testing.T
 		t.Fatal("caller cancellation defeated compensation")
 	}
 }
+
+func TestJMAPControlledResolutionIsHostBoundAndFailClosed(t *testing.T) {
+	oldTools, oldJMAP := lookupRestrictedHost, lookupRestrictedJMAPHost
+	defer func() { lookupRestrictedHost = oldTools; lookupRestrictedJMAPHost = oldJMAP }()
+	lookupRestrictedHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil }
+	lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
+	cfg := strictJMAPPolicyFixture()
+	r, err := resolveRestrictedHost(context.Background(), networkPolicyHash(cfg), cfg)
+	if err != nil || !r.validFor(cfg) {
+		t.Fatal("exact JMAP resolution failed", err)
+	}
+	if r.hosts()[restrictedJMAPHost][0] != "8.8.8.8" || r.hosts()[restrictedToolsHost][0] != "1.1.1.1" {
+		t.Fatal("host mapping lost")
+	}
+	opts := cubeVSTapRegistration(cfg)
+	addResolutionToOptions(&opts, cfg, r)
+	if len(opts.ResolvedL7IPs) != 2 || opts.AllowOut != nil || opts.ResolvedL7TTL > 120*time.Second {
+		t.Fatal("resolution bypassed L7/TTL")
+	}
+	original := r.hash()
+	r.JMAPIPs = []string{"9.9.9.9"}
+	if r.hash() == original {
+		t.Fatal("JMAP address not bound to plan hash")
+	}
+	r.JMAPIPs = []string{"10.0.0.1"}
+	if r.validFor(cfg) {
+		t.Fatal("private JMAP rebinding accepted")
+	}
+	r.JMAPIPs = nil
+	if r.validFor(cfg) {
+		t.Fatal("missing exact JMAP resolution accepted")
+	}
+	for _, bad := range [][]net.IP{nil, {net.ParseIP("10.0.0.1")}, {net.ParseIP("127.0.0.1")}, {net.ParseIP("169.254.169.254")}, {net.ParseIP("8.8.8.8"), net.ParseIP("192.168.0.1")}} {
+		lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return bad, nil }
+		if _, err := resolveRestrictedHost(context.Background(), networkPolicyHash(cfg), cfg); err == nil {
+			t.Fatal("unsafe JMAP resolution accepted")
+		}
+	}
+}
+
+func TestJMAPReconcileCASReadbackRevocationAndExpiry(t *testing.T) {
+	s, req, _, _ := strictRuntimeFixture(t)
+	oldJMAP := lookupRestrictedJMAPHost
+	defer func() { lookupRestrictedJMAPHost = oldJMAP }()
+	lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
+	req.CubeNetworkConfig = strictJMAPPolicyFixture()
+	req.DryRun = true
+	plan, err := s.ReconcileNetwork(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ResolvedHosts[restrictedJMAPHost][0] != "8.8.8.8" {
+		t.Fatal("JMAP metadata missing")
+	}
+	req.DryRun = false
+	req.ExpectedResolutionHash = plan.ResolutionHash
+	applied, err := s.ReconcileNetwork(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := s.GetNetwork(context.Background(), &GetNetworkRequest{SandboxID: req.SandboxID, NetworkHandle: req.NetworkHandle})
+	if err != nil || read.ResolutionHash != applied.ResolutionHash || read.ResolvedHosts[restrictedJMAPHost][0] != "8.8.8.8" {
+		t.Fatal("host-bound readback lost", err)
+	}
+	req.ExpectedPolicyHash = applied.PolicyHash
+	lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("9.9.9.9")}, nil }
+	if _, err := s.ReconcileNetwork(context.Background(), req); err == nil {
+		t.Fatal("JMAP DNS change bypassed approved hash")
+	}
+	s.states[req.SandboxID].RestrictedHostResolution.ExpiresAt = time.Now().Add(-time.Second)
+	read, err = s.GetNetwork(context.Background(), &GetNetworkRequest{SandboxID: req.SandboxID, NetworkHandle: req.NetworkHandle})
+	if err != nil || len(read.ResolvedHosts) != 0 || len(read.ResolvedPublicIPs) != 0 {
+		t.Fatal("expired host metadata remained usable")
+	}
+	req.CubeNetworkConfig = strictPolicyFixture()
+	req.DryRun = true
+	plan, err = s.ReconcileNetwork(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.DryRun = false
+	req.ExpectedResolutionHash = plan.ResolutionHash
+	if _, err = s.ReconcileNetwork(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	state := s.states[req.SandboxID]
+	opts := cubeVSTapRegistration(state.CubeNetworkConfig)
+	addResolutionToOptions(&opts, state.CubeNetworkConfig, state.RestrictedHostResolution)
+	if len(state.RestrictedHostResolution.JMAPIPs) != 0 || len(opts.ResolvedL7IPs) != 1 || opts.ResolvedL7IPs[0] != "198.20.153.89" {
+		t.Fatal("revoked JMAP IP remained seeded")
+	}
+}

@@ -348,12 +348,14 @@ func (s *localService) GetNetwork(ctx context.Context, req *GetNetworkRequest) (
 	}
 	var ips []string
 	var expires string
-	if state.RestrictedHostResolution.valid(networkPolicyHash(state.CubeNetworkConfig)) {
+	var hosts map[string][]string
+	if state.RestrictedHostResolution.validFor(state.CubeNetworkConfig) {
+		hosts = state.RestrictedHostResolution.hosts()
 		ips = append([]string(nil), state.RestrictedHostResolution.IPs...)
 		expires = state.RestrictedHostResolution.ExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return &GetNetworkResponse{
-		ResolvedPublicIPs: ips, ResolutionExpiresAt: expires,
+		ResolvedHosts: hosts, ResolvedPublicIPs: ips, ResolutionExpiresAt: expires,
 		ResolutionHash: state.RestrictedHostResolution.hash(),
 		PolicyHash:     networkPolicyHash(state.CubeNetworkConfig), RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil,
 		SandboxID:       state.SandboxID,
