@@ -122,3 +122,27 @@ func TestControlledResolutionRollbackRestoresOldBinding(t *testing.T) {
 }
 
 var _ cubevs.MVMOptions
+
+func TestControlledResolutionCompensationSurvivesCallerCancellation(t *testing.T) {
+	s, req, _, _ := strictRuntimeFixture(t)
+	s.store.dir = "/does-not-exist/cancelled-resolution-test"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	count := 0
+	cleaned := false
+	reconcileRestrictedRuntime = func(_ *localService, callCtx context.Context, _ *managedState) error {
+		count++
+		if count == 1 {
+			cancel()
+			return nil
+		}
+		cleaned = callCtx.Err() == nil
+		return callCtx.Err()
+	}
+	if _, err := s.ReconcileNetwork(ctx, req); err == nil {
+		t.Fatal("failed write acknowledged")
+	}
+	if !cleaned || count != 2 || s.states[req.SandboxID].RestrictedHostResolution != nil {
+		t.Fatal("caller cancellation defeated compensation")
+	}
+}

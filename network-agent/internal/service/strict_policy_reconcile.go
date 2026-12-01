@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -79,20 +80,28 @@ func (s *localService) reconcileRestrictedPolicy(ctx context.Context, req *Recon
 	if err := s.egress.PutPolicy(ctx, state.SandboxIP, toEgressInput(candidate.CubeNetworkConfig)); err != nil {
 		return nil, fmt.Errorf("HTTPS policy rejected")
 	}
-	rollback := func() {
-		_ = reconcileRestrictedRuntime(s, ctx, state)
+	rollback := func() error {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		runtimeErr := reconcileRestrictedRuntime(s, cleanupCtx, state)
+		var proxyErr error
 		if previous := toEgressInput(old); previous != nil {
-			_ = s.egress.PutPolicy(ctx, state.SandboxIP, previous)
+			proxyErr = s.egress.PutPolicy(cleanupCtx, state.SandboxIP, previous)
 		} else {
-			_ = s.egress.DeletePolicy(ctx, state.SandboxIP)
+			proxyErr = s.egress.DeletePolicy(cleanupCtx, state.SandboxIP)
 		}
+		return errors.Join(runtimeErr, proxyErr)
 	}
 	if err := reconcileRestrictedRuntime(s, ctx, &candidate); err != nil {
-		rollback()
+		if rollback() != nil {
+			return nil, fmt.Errorf("network policy application and compensation require recovery")
+		}
 		return nil, fmt.Errorf("network policy application requires recovery")
 	}
 	if err := s.store.Save(&candidate.persistedState); err != nil {
-		rollback()
+		if rollback() != nil {
+			return nil, fmt.Errorf("network policy persistence and compensation require recovery")
+		}
 		return nil, fmt.Errorf("network policy persistence requires recovery")
 	}
 	s.states[state.SandboxID] = &candidate
