@@ -118,7 +118,28 @@ func (s *stateStore) Save(state *persistedState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o644) // NOCC:Path Traversal()
+	// Publish a complete policy snapshot atomically. A process restart must
+	// observe either the previous policy or the new one, never truncated JSON.
+	file, err := os.CreateTemp(s.dir, ".network-state-*")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	defer os.Remove(temporary)
+	if err = file.Chmod(0o644); err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(temporary, p) // NOCC:Path Traversal()
 }
 
 func (s *stateStore) Delete(sandboxID string) error {

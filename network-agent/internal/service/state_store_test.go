@@ -180,3 +180,22 @@ func TestStateStoreLoadPrefersNewKey(t *testing.T) {
 		t.Fatalf("AllowInternetAccess=%+v, want new key (true)", cfg)
 	}
 }
+
+func TestStateStoreAtomicPolicySnapshot(t *testing.T) {
+	store, err := newStateStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &persistedState{SandboxID: "existing", NetworkHandle: "same-handle", CubeNetworkConfig: strictPolicyFixture()}
+	if err := store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(store.dir)
+	if err != nil || len(files) != 1 {
+		t.Fatal("temporary policy snapshot leaked", err)
+	}
+	loaded, err := store.LoadAll()
+	if err != nil || len(loaded) != 1 || networkPolicyHash(loaded[0].CubeNetworkConfig) != networkPolicyHash(state.CubeNetworkConfig) {
+		t.Fatal("incomplete policy snapshot", err)
+	}
+}
