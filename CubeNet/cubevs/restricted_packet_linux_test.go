@@ -212,7 +212,8 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 		t.Fatalf("actual from_world verifier: %+v", err)
 	}
 	defer replies.Close()
-	if err := inner.Put(key, netPolicyValueV2{Flags: netPolicyFlagL7Required, ExpiresAtNS: now + uint64(time.Minute)}); err != nil {
+	active = netPolicyValueV2{Flags: netPolicyFlagL7Required, ExpiresAtNS: now + uint64(time.Minute)}
+	if err := inner.Put(key, active); err != nil {
 		t.Fatal(err)
 	}
 	// ingress_session resolves the same old egress key but policy must reject it.
@@ -233,6 +234,40 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 		}
 		if ret != 2 {
 			t.Fatalf("old reply NAT escaped current policy: proto=%d action=%d", proto, ret)
+		}
+		// The same tuple becomes unusable immediately on expiry/revocation.
+		if err := inner.Put(key, netPolicyValueV2{ExpiresAtNS: now - 1}); err != nil {
+			t.Fatal(err)
+		}
+		ret, _, err = replies.Programs["from_world"].Test(restrictedPacket(proto, 8443, true))
+		if err != nil || ret != 2 {
+			t.Fatal("expired reply NAT delivered", ret, err)
+		}
+		if err := inner.Delete(key); err != nil {
+			t.Fatal(err)
+		}
+		ret, _, err = replies.Programs["from_world"].Test(restrictedPacket(proto, 8443, true))
+		if err != nil || ret != 2 {
+			t.Fatal("revoked reply NAT delivered", ret, err)
+		}
+		// An allowed direct destination still cannot inherit a previous VM lease.
+		if err := inner.Put(key, netPolicyValueV2{}); err != nil {
+			t.Fatal(err)
+		}
+		meta.Version = 2
+		if err := collection.Maps["ifindex_to_mvmmeta"].Put(index, meta); err != nil {
+			t.Fatal(err)
+		}
+		ret, _, err = replies.Programs["from_world"].Test(restrictedPacket(proto, 8443, true))
+		if err != nil || ret != 2 {
+			t.Fatal("old VM lease reply inherited", ret, err)
+		}
+		meta.Version = 1
+		if err := collection.Maps["ifindex_to_mvmmeta"].Put(index, meta); err != nil {
+			t.Fatal(err)
+		}
+		if err := inner.Put(key, active); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

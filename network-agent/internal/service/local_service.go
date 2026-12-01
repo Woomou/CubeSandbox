@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/tencentcloud/CubeSandbox/CubeNet/cubevs"
@@ -1116,7 +1117,7 @@ func cubeVSTapRegistration(cfg *CubeNetworkConfig) cubevs.MVMOptions {
 		allowInternetAccess := true
 		return cubevs.MVMOptions{AllowInternetAccess: &allowInternetAccess}
 	}
-	opts := cubevs.MVMOptions{}
+	opts := cubevs.MVMOptions{DisableDNSLearning: validateRestrictedHTTPSPolicy(cfg) == nil}
 	if cfg.AllowInternetAccess != nil {
 		v := *cfg.AllowInternetAccess
 		opts.AllowInternetAccess = &v

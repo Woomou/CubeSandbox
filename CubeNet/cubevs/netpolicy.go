@@ -368,7 +368,7 @@ func buildNetPolicyPlan(opts MVMOptions) (*netPolicyPlan, error) {
 		denyOutEntries:  denyOutEntries,
 		dnsPolicyFlags:  dnsPolicyFlagsForDomains(dnsAllowDomains, l7DNSAllowDomains),
 	}
-	if len(resolved) > 0 {
+	if opts.DisableDNSLearning || len(resolved) > 0 {
 		plan.dnsAllowRules = nil
 		plan.dnsPolicyFlags = 0
 	}

@@ -10,6 +10,7 @@ import (
 )
 
 type MVMOptions struct {
+	DisableDNSLearning  bool
 	ResolvedL7IPs       []string
 	ResolvedL7TTL       time.Duration
 	AllowInternetAccess *bool
