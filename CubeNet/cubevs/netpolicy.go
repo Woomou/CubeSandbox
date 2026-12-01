@@ -25,9 +25,10 @@ var alwaysDeniedSandboxCIDRs = []string{
 var alwaysDeniedSandboxEntries = mustBuildDenyOutPolicyEntries(alwaysDeniedSandboxCIDRs)
 
 type allowOutPolicyEntry struct {
-	key    lpmKey
-	flags  uint8
-	source string
+	expiresAtNS uint64
+	key         lpmKey
+	flags       uint8
+	source      string
 }
 
 type denyOutPolicyEntry struct {
@@ -356,11 +357,20 @@ func buildNetPolicyPlan(opts MVMOptions) (*netPolicyPlan, error) {
 		return nil, err
 	}
 
+	resolved, err := restrictedResolvedEntries(opts)
+	if err != nil {
+		return nil, err
+	}
+	allowOutEntries = append(allowOutEntries, resolved...)
 	plan := &netPolicyPlan{
 		allowOutEntries: allowOutEntries,
 		dnsAllowRules:   dnsAllowRules,
 		denyOutEntries:  denyOutEntries,
 		dnsPolicyFlags:  dnsPolicyFlagsForDomains(dnsAllowDomains, l7DNSAllowDomains),
+	}
+	if opts.DisableDNSLearning || len(resolved) > 0 {
+		plan.dnsAllowRules = nil
+		plan.dnsPolicyFlags = 0
 	}
 	if err := validateNetPolicyPlan(plan); err != nil {
 		return nil, err
@@ -621,7 +631,7 @@ func populateAllowOutInnerMap(outerMap *ebpf.Map, ifindex uint32, entries []allo
 	defer inner.Close()
 
 	for _, entry := range entries {
-		val := netPolicyValueV2{Flags: entry.flags}
+		val := netPolicyValueV2{Flags: entry.flags, ExpiresAtNS: entry.expiresAtNS}
 		var oldVal netPolicyValueV2
 		if err := inner.Lookup(&entry.key, &oldVal); err == nil {
 			// Static allow entries never expire, but they must preserve existing flags.
@@ -707,17 +717,30 @@ func applyNetPolicyWithMode(ifindex uint32, opts MVMOptions, replace bool) error
 		}
 		defer denyOutMap.Close()
 
-		if err := ensureDenyOutInnerMap(denyOutMap, ifindex); err != nil {
-			return err
-		}
 		if replace {
-			if err := flushInnerMap(denyOutMap, ifindex); err != nil {
-				return fmt.Errorf("flush %s failed: %w", MapNameDenyOut, err)
+			// Publish the populated replacement in one outer-map update.
+			// A restricted VM must never briefly lose its default deny.
+			inner, createErr := newInnerLPMMap()
+			if createErr != nil {
+				return createErr
 			}
-		}
-		err = populateInnerMap(denyOutMap, ifindex, denyOutEntries)
-		if err != nil {
-			return fmt.Errorf("populate %s failed: %w", MapNameDenyOut, err)
+			defer inner.Close()
+			for _, entry := range denyOutEntries {
+				value := uint32(1)
+				if err := inner.Put(&entry.key, &value); err != nil {
+					return err
+				}
+			}
+			if err := denyOutMap.Put(&ifindex, inner); err != nil {
+				return err
+			}
+		} else {
+			if err := ensureDenyOutInnerMap(denyOutMap, ifindex); err != nil {
+				return err
+			}
+			if err := populateInnerMap(denyOutMap, ifindex, denyOutEntries); err != nil {
+				return err
+			}
 		}
 	}
 

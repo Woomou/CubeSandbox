@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/tencentcloud/CubeSandbox/CubeNet/cubevs"
@@ -345,8 +346,16 @@ func (s *localService) GetNetwork(ctx context.Context, req *GetNetworkRequest) (
 	if !ok {
 		return nil, fmt.Errorf("network %q not found", req.SandboxID)
 	}
+	var ips []string
+	var expires string
+	if state.RestrictedHostResolution.valid(networkPolicyHash(state.CubeNetworkConfig)) {
+		ips = append([]string(nil), state.RestrictedHostResolution.IPs...)
+		expires = state.RestrictedHostResolution.ExpiresAt.UTC().Format(time.RFC3339)
+	}
 	return &GetNetworkResponse{
-		PolicyHash: networkPolicyHash(state.CubeNetworkConfig), RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil,
+		ResolvedPublicIPs: ips, ResolutionExpiresAt: expires,
+		ResolutionHash: state.RestrictedHostResolution.hash(),
+		PolicyHash:     networkPolicyHash(state.CubeNetworkConfig), RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil,
 		SandboxID:       state.SandboxID,
 		NetworkHandle:   state.NetworkHandle,
 		Interfaces:      slices.Clone(state.Interfaces),
@@ -667,7 +676,7 @@ func (s *localService) refreshCubeVSTapWithPolicy(state *managedState) error {
 	if _, err := cubevsGetTAPDevice(uint32(state.TapIfIndex)); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
 		CubeLog.WithContext(context.Background()).Warnf("network-agent cubevs tap lookup failed before policy refresh, will upsert state: tap=%s ifindex=%d err=%v", state.TapName, state.TapIfIndex, err)
 	}
-	return s.upsertCubeVSTap(state.TapIfIndex, net.ParseIP(state.SandboxIP).To4(), state.SandboxID, state.CubeNetworkConfig)
+	return s.upsertCubeVSTap(state.TapIfIndex, net.ParseIP(state.SandboxIP).To4(), state.SandboxID, state.CubeNetworkConfig, state.RestrictedHostResolution)
 }
 
 func (s *localService) releaseState(ctx context.Context, state *managedState) error {
@@ -1050,8 +1059,11 @@ func formatCubeNetworkConfig(in *CubeNetworkConfig) string {
 	return fmt.Sprintf("allow_internet_access=%s allow_out=%v deny_out=%v rules=%d", allowInternetAccess, in.AllowOut, in.DenyOut, len(in.Rules))
 }
 
-func (s *localService) registerCubeVSTap(ifindex int, ip net.IP, sandboxID string, cfg *CubeNetworkConfig) error {
+func (s *localService) registerCubeVSTap(ifindex int, ip net.IP, sandboxID string, cfg *CubeNetworkConfig, resolutions ...*restrictedHostResolution) error {
 	opts := cubeVSTapRegistration(cfg)
+	if len(resolutions) > 0 {
+		addResolutionToOptions(&opts, cfg, resolutions[0])
+	}
 	CubeLog.WithContext(context.Background()).Infof(
 		"network-agent register cubevs tap: sandbox_id=%s ifindex=%d sandbox_ip=%s cube_network_config=%s allow_internet_access=%v allow_out=%v l7_allow_out=%v deny_out=%v",
 		sandboxID,
@@ -1076,8 +1088,11 @@ func (s *localService) upsertCubeVSTapMeta(ifindex int, ip net.IP, sandboxID str
 	return cubevsUpsertTAPDeviceMeta(uint32(ifindex), ip, sandboxID, atomic.AddUint32(&s.version, 1))
 }
 
-func (s *localService) upsertCubeVSTap(ifindex int, ip net.IP, sandboxID string, cfg *CubeNetworkConfig) error {
+func (s *localService) upsertCubeVSTap(ifindex int, ip net.IP, sandboxID string, cfg *CubeNetworkConfig, resolutions ...*restrictedHostResolution) error {
 	opts := cubeVSTapRegistration(cfg)
+	if len(resolutions) > 0 {
+		addResolutionToOptions(&opts, cfg, resolutions[0])
+	}
 	CubeLog.WithContext(context.Background()).Infof(
 		"network-agent upsert cubevs tap: sandbox_id=%s ifindex=%d sandbox_ip=%s cube_network_config=%s allow_internet_access=%v allow_out=%v l7_allow_out=%v deny_out=%v",
 		sandboxID,
@@ -1102,7 +1117,7 @@ func cubeVSTapRegistration(cfg *CubeNetworkConfig) cubevs.MVMOptions {
 		allowInternetAccess := true
 		return cubevs.MVMOptions{AllowInternetAccess: &allowInternetAccess}
 	}
-	opts := cubevs.MVMOptions{}
+	opts := cubevs.MVMOptions{DisableDNSLearning: validateRestrictedHTTPSPolicy(cfg) == nil}
 	if cfg.AllowInternetAccess != nil {
 		v := *cfg.AllowInternetAccess
 		opts.AllowInternetAccess = &v

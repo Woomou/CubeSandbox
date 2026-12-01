@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/cilium/ebpf"
 )
 
 type MVMOptions struct {
+	DisableDNSLearning  bool
+	ResolvedL7IPs       []string
+	ResolvedL7TTL       time.Duration
 	AllowInternetAccess *bool
 	AllowOut            *[]string // CIDR, IP, or domain
 	L7AllowOut          *[]string // CIDR, IP, or domain that requires L7 policy handling

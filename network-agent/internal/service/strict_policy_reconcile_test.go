@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/tencentcloud/CubeSandbox/network-agent/internal/cubeegress"
+	"net"
 	"testing"
 )
 
@@ -29,6 +30,9 @@ func (f *strictFakeEgress) PutPolicy(context.Context, string, *cubeegress.Policy
 func (f *strictFakeEgress) DeletePolicy(context.Context, string) error { f.deletes++; return nil }
 func strictRuntimeFixture(t *testing.T) (*localService, *ReconcileNetworkRequest, *strictFakeEgress, *int) {
 	t.Helper()
+	oldLookup := lookupRestrictedHost
+	lookupRestrictedHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("198.20.153.89")}, nil }
+	t.Cleanup(func() { lookupRestrictedHost = oldLookup })
 	store, err := newStateStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +52,11 @@ func strictRuntimeFixture(t *testing.T) (*localService, *ReconcileNetworkRequest
 	}
 	t.Cleanup(func() { reconcileRestrictedRuntime = old })
 	request := &ReconcileNetworkRequest{SandboxID: "existing", NetworkHandle: "handle-existing", IdempotencyKey: "approved-operation", ExpectedPolicyHash: networkPolicyHash(state.CubeNetworkConfig), CubeNetworkConfig: strictPolicyFixture()}
+	resolution, err := resolveRestrictedHost(context.Background(), networkPolicyHash(request.CubeNetworkConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ExpectedResolutionHash = resolution.hash()
 	return s, request, egress, &calls
 }
 func TestStrictPolicyDryRunApplyReplayAndPersistence(t *testing.T) {
