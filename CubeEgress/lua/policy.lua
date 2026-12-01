@@ -82,6 +82,9 @@ local function validate_policy(p)
         if type(r.match) ~= "table" then
             return false, "rules[" .. i .. "].match required (object; empty {} allowed)"
         end
+        if r.match.port ~= nil and (r.match.port ~= 443 or r.match.scheme ~= "https") then
+            return false, "port-constrained policies require HTTPS port 443"
+        end
         if type(r.action) ~= "table" then
             return false, "rules[" .. i .. "].action required (object)"
         end

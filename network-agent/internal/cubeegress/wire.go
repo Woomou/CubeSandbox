@@ -56,6 +56,7 @@ type RuleInput struct {
 
 // MatchInput mirrors service.EgressRuleMatch.
 type MatchInput struct {
+	Port   *uint16
 	SNI    *string
 	Host   *string
 	Method []string
@@ -157,6 +158,9 @@ func renderMatch(m *MatchInput) map[string]any {
 		return map[string]any{}
 	}
 	out := map[string]any{}
+	if m.Port != nil {
+		out["port"] = *m.Port
+	}
 	if m.SNI != nil {
 		out["sni"] = *m.SNI
 	}

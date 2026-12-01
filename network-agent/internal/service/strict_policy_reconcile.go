@@ -1,0 +1,79 @@
+package service
+
+import (
+	"context"
+	"fmt"
+)
+
+var reconcileRestrictedRuntime = func(s *localService, ctx context.Context, state *managedState) error {
+	return s.reconcileState(ctx, state)
+}
+
+func (s *localService) reconcileRestrictedPolicy(ctx context.Context, req *ReconcileNetworkRequest) (*ReconcileNetworkResponse, error) {
+	if err := validateRestrictedHTTPSPolicy(req.CubeNetworkConfig); err != nil {
+		return nil, err
+	}
+	if req.NetworkHandle == "" || len(req.ExpectedPolicyHash) != 64 || req.IdempotencyKey == "" {
+		return nil, fmt.Errorf("exact network handle, policy hash and operation key required")
+	}
+	// Serialize state publication with get/dump/release. The policy mutex also
+	// fences the existing asynchronous egress retry path against stale replay.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.lookupStateLocked(req.SandboxID, req.NetworkHandle)
+	if !ok || state.SandboxID != req.SandboxID || state.NetworkHandle != req.NetworkHandle {
+		return nil, fmt.Errorf("existing network identity mismatch")
+	}
+	old := state.CubeNetworkConfig
+	if old == nil || old.AllowInternetAccess == nil || *old.AllowInternetAccess || len(old.AllowOut) != 0 {
+		return nil, fmt.Errorf("only already restricted networks may update")
+	}
+	actual := networkPolicyHash(old)
+	proposed := networkPolicyHash(req.CubeNetworkConfig)
+	response := func(applied bool) *ReconcileNetworkResponse {
+		return &ReconcileNetworkResponse{SandboxID: state.SandboxID, NetworkHandle: state.NetworkHandle, Converged: applied, PolicyHash: networkPolicyHash(state.CubeNetworkConfig), ProposedPolicyHash: proposed, RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil}
+	}
+	if req.ExpectedPolicyHash != actual {
+		if actual == proposed && !req.DryRun {
+			return response(true), nil
+		}
+		return nil, fmt.Errorf("network policy changed; preview again")
+	}
+	if req.DryRun {
+		return response(false), nil
+	}
+	if s.egress == nil || !s.egress.Configured() {
+		return nil, fmt.Errorf("HTTPS enforcement is unavailable")
+	}
+	qualified, ok := s.egress.(interface{ StrictHTTPSAvailable(context.Context) error })
+	if !ok || qualified.StrictHTTPSAvailable(ctx) != nil {
+		return nil, fmt.Errorf("strict HTTPS proxy feature unavailable")
+	}
+	candidate := *state
+	candidate.CubeNetworkConfig = cloneCubeNetworkConfig(req.CubeNetworkConfig)
+	candidate.pendingEgressPush = false
+	candidate.policyKnown = true
+	// Install default-deny L7 before admitting any corresponding L3 flow.
+	if err := s.egress.PutPolicy(ctx, state.SandboxIP, toEgressInput(candidate.CubeNetworkConfig)); err != nil {
+		return nil, fmt.Errorf("HTTPS policy rejected")
+	}
+	rollback := func() {
+		_ = reconcileRestrictedRuntime(s, ctx, state)
+		if previous := toEgressInput(old); previous != nil {
+			_ = s.egress.PutPolicy(ctx, state.SandboxIP, previous)
+		} else {
+			_ = s.egress.DeletePolicy(ctx, state.SandboxIP)
+		}
+	}
+	if err := reconcileRestrictedRuntime(s, ctx, &candidate); err != nil {
+		rollback()
+		return nil, fmt.Errorf("network policy application requires recovery")
+	}
+	if err := s.store.Save(&candidate.persistedState); err != nil {
+		rollback()
+		return nil, fmt.Errorf("network policy persistence requires recovery")
+	}
+	s.states[state.SandboxID] = &candidate
+	state = &candidate
+	return response(true), nil
+}

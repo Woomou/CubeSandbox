@@ -7,6 +7,7 @@ package cubeegress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -185,6 +186,33 @@ func validateSandboxIP(s string) error {
 	// a bug upstream, not something to paper over.
 	if escaped := url.PathEscape(s); escaped != s {
 		return fmt.Errorf("cubeegress: sandbox_ip not URL-clean: %q", s)
+	}
+	return nil
+}
+
+// StrictHTTPSAvailable prevents a new policy from being acknowledged by an old
+// proxy that silently ignores the additive port-match field.
+func (c *Client) StrictHTTPSAvailable(ctx context.Context) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.adminURL+"/admin/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	client := *c.httpc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("strict HTTPS enforcement unavailable")
+	}
+	defer resp.Body.Close()
+	var health struct {
+		Available bool   `json:"strict_https_port"`
+		Bootstrap string `json:"bootstrap_status"`
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 16000)).Decode(&health) != nil || !health.Available || health.Bootstrap != "ready" {
+		return fmt.Errorf("strict HTTPS enforcement unqualified")
 	}
 	return nil
 }

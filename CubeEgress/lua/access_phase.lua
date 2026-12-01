@@ -123,8 +123,25 @@ end
 -- ---------- match evaluation ----------
 
 -- Returns true if every constraint in `m` passes against `ctx`.
+-- Port-constrained policies are the strict public HTTPS profile. Never let
+-- authorized DNS names turn into private-address access after DNS rebinding.
+local function public_ipv4(ip)
+    if type(ip) ~= "string" then return false end
+    local a,b,c,d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    a,b,c,d = tonumber(a),tonumber(b),tonumber(c),tonumber(d)
+    if not a or a>255 or b>255 or c>255 or d>255 then return false end
+    if a==0 or a==10 or a==127 or a>=224 then return false end
+    if a==169 and b==254 or a==172 and b>=16 and b<=31 or a==192 and b==168 then return false end
+    if a==100 and b>=64 and b<=127 or a==198 and (b==18 or b==19) then return false end
+    if a==192 and b==0 or a==198 and b==51 and c==100 or a==203 and b==0 and c==113 then return false end
+    return true
+end
+
 local function rule_matches(m, ctx)
     if type(m) ~= "table" then return false end
+    if m.port ~= nil then
+        if ctx.scheme ~= "https" or tonumber(ctx.dst_port) ~= m.port or not public_ipv4(ctx.dst_ip) then return false end
+    end
 
     if m.sni ~= nil then
         if not domain_match(m.sni, ctx.sni) then return false end
@@ -294,6 +311,7 @@ local function build_ctx()
         method       = ngx.var.request_method,
         path         = ngx.var.uri,
         dst_ip       = dst_ip,
+        dst_port     = tonumber(ngx.var.server_port),
         scheme       = ngx.var.scheme,
     }
 end

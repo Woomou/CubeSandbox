@@ -212,3 +212,19 @@ func TestClientHonorsContextDeadline(t *testing.T) {
 		t.Fatalf("elapsed=%s; deadline was 50ms", elapsed)
 	}
 }
+
+func TestStrictFeatureHandshakeRejectsOldProxy(t *testing.T) {
+	for _, body := range []string{`{"status":"ok"}`, `{"strict_https_port":true,"bootstrap_status":"pending"}`, `{"strict_https_port":true,"bootstrap_status":"ready"}`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/admin/v1/health" {
+				t.Error("wrong capability route")
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		err := New(server.URL, time.Second).StrictHTTPSAvailable(context.Background())
+		if (err == nil) != (strings.Contains(body, `"ready"`)) {
+			t.Fatal("unqualified proxy admitted", body)
+		}
+		server.Close()
+	}
+}

@@ -56,6 +56,7 @@ type managedState struct {
 }
 
 type localService struct {
+	policyMu   sync.Mutex
 	cfg        Config
 	store      *stateStore
 	allocator  *ipAllocator
@@ -310,6 +311,11 @@ func (s *localService) ReleaseNetwork(ctx context.Context, req *ReleaseNetworkRe
 }
 
 func (s *localService) ReconcileNetwork(ctx context.Context, req *ReconcileNetworkRequest) (*ReconcileNetworkResponse, error) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if req.CubeNetworkConfig != nil {
+		return s.reconcileRestrictedPolicy(ctx, req)
+	}
 	s.mu.Lock()
 	state, ok := s.lookupStateLocked(req.SandboxID, req.NetworkHandle)
 	s.mu.Unlock()
@@ -340,6 +346,7 @@ func (s *localService) GetNetwork(ctx context.Context, req *GetNetworkRequest) (
 		return nil, fmt.Errorf("network %q not found", req.SandboxID)
 	}
 	return &GetNetworkResponse{
+		PolicyHash: networkPolicyHash(state.CubeNetworkConfig), RestrictedHTTPS: validateRestrictedHTTPSPolicy(state.CubeNetworkConfig) == nil,
 		SandboxID:       state.SandboxID,
 		NetworkHandle:   state.NetworkHandle,
 		Interfaces:      slices.Clone(state.Interfaces),
@@ -999,6 +1006,10 @@ func cloneEgressRules(in []*EgressRule) []*EgressRule {
 		if r.Match != nil {
 			match := *r.Match
 			match.Method = append([]string(nil), r.Match.Method...)
+			if r.Match.Port != nil {
+				port := *r.Match.Port
+				match.Port = &port
+			}
 			cp.Match = &match
 		}
 		if r.Action != nil {
