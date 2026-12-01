@@ -11,6 +11,8 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 )
 
+func networkPort(p uint16) uint16 { return p<<8 | p>>8 }
+
 func boundedBPFSpec(spec *ebpf.CollectionSpec) {
 	for _, m := range spec.Maps {
 		m.Pinning = ebpf.PinNone
@@ -127,7 +129,7 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 	// Seed ordinary NAT state and a source-port mapping that used to bypass policy.
 	for _, proto := range []uint8{6, 17, 1} {
 		for _, port := range []uint16{53, 443, 8443} {
-			k := sessionKey{SourceIP: vmip, TargetIP: ip, SourcePort: 12345<<8 | 12345>>8, TargetPort: port<<8 | port>>8, Version: 1, Protocol: proto}
+			k := sessionKey{SourceIP: vmip, TargetIP: ip, SourcePort: networkPort(12345), TargetPort: port<<8 | port>>8, Version: 1, Protocol: proto}
 			v := natSession{VMIfindex: index, VMIP: vmip, VMPort: k.SourcePort, NodeIP: binary.LittleEndian.Uint32(net.ParseIP("1.1.1.1").To4()), NodePort: 0x409c, State: 1}
 			if err := collection.Maps["egress_sessions"].Put(k, v); err != nil {
 				t.Fatal(err)
@@ -138,7 +140,7 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 		Ifindex    uint32
 		ListenPort uint16
 		Reserved   uint16
-	}{index, 49983<<8 | 49983>>8, 0}
+	}{index, networkPort(49983), 0}
 	if err := collection.Maps["local_port_mapping"].Put(mapping, uint16(0x501f)); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +163,20 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 				t.Fatalf("ordinary NAT reuse escaped: action=%d", ret)
 			}
 		})
+	}
+	// Native envd control replies remain available for files/process/cleanup.
+	control := restrictedPacket(6, 40000, false)
+	copy(control[30:34], net.ParseIP("10.1.1.1").To4())
+	binary.BigEndian.PutUint16(control[34:36], 49983)
+	action, _, err := collection.Programs["from_cube"].Test(control)
+	if err != nil || action != 7 {
+		t.Fatalf("native envd49983 reply locked out: action=%d err=%v", action, err)
+	}
+	// A fresh SYN from that mapped port remains rejected by the native branch.
+	control[47] = 2
+	action, _, err = collection.Programs["from_cube"].Test(control)
+	if err != nil || action != 2 {
+		t.Fatalf("mapped source port opened fresh egress: action=%d err=%v", action, err)
 	}
 	run("TCP443-proxy", 6, 443, true)
 	run("TCP80-proxy", 6, 80, true)
@@ -205,9 +221,9 @@ func TestRestrictedActualBPFPortTTLRevocationAndNATReuse(t *testing.T) {
 		VMIP     uint32
 		VMPort   uint16
 		Reserved [3]uint16
-	}{1, vmip, 12345<<8 | 12345>>8, [3]uint16{}}
+	}{1, vmip, networkPort(12345), [3]uint16{}}
 	for _, proto := range []uint8{6, 17} {
-		k := sessionKey{SourceIP: ip, TargetIP: binary.LittleEndian.Uint32(net.ParseIP("1.1.1.1").To4()), SourcePort: 8443<<8 | 8443>>8, TargetPort: 40000<<8 | 40000>>8, Protocol: proto}
+		k := sessionKey{SourceIP: ip, TargetIP: binary.LittleEndian.Uint32(net.ParseIP("1.1.1.1").To4()), SourcePort: networkPort(8443), TargetPort: networkPort(40000), Protocol: proto}
 		if err := collection.Maps["ingress_sessions"].Put(k, ingressValue); err != nil {
 			t.Fatal(err)
 		}
