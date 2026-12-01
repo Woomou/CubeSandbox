@@ -13,9 +13,14 @@ print('strict HTTPS host, port and private-address negative probes passed')
 -- Even an accidental debug switch must not print bearer/cookie headers.
 local getenv = os.getenv
 os.getenv = function(name) if name == 'CUBE_EGRESS_DEBUG_DUMP' then return '1' end return getenv(name) end
-ngx = {ctx={cube_decision={audit_level='none'}}, req={get_headers=function() error('credential header read') end}, resp={get_headers=function() error('cookie header read') end}, log=function() error('sensitive debug log') end}
+local header_reads, logged = 0, ''
+ngx = {ctx={cube_decision={audit_level='none'}}, req={get_headers=function() header_reads=header_reads+1;return {Authorization='SENTINEL_AUTH_MUST_NOT_LOG'} end}, resp={get_headers=function() header_reads=header_reads+1;return {['Set-Cookie']='SENTINEL_COOKIE_MUST_NOT_LOG'} end}, log=function(...) for _,v in ipairs({...}) do logged=logged..tostring(v) end end}
 local debug_dump = require('debug_dump')
 debug_dump.dump_request('https')
 debug_dump.dump_response_headers()
+assert(header_reads == 0, 'sensitive headers accessed before suppression')
+assert(not logged:find('SENTINEL_AUTH_MUST_NOT_LOG',1,true))
+assert(not logged:find('SENTINEL_COOKIE_MUST_NOT_LOG',1,true))
+assert(logged == '', 'no-audit session emitted debug output')
 os.getenv = getenv
 print('no-audit policy suppresses enabled debug header dumps')
