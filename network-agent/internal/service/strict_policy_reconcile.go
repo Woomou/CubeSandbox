@@ -63,7 +63,9 @@ func (s *localService) reconcileRestrictedPolicy(ctx context.Context, req *Recon
 	if req.ExpectedResolutionHash != resolved.hash() {
 		return nil, fmt.Errorf("controlled resolution changed; preview again")
 	}
-	if actual == proposed && state.RestrictedHostResolution.validFor(req.CubeNetworkConfig) && state.RestrictedHostResolution.hash() == resolved.hash() && time.Until(state.RestrictedHostResolution.ExpiresAt) > 30*time.Second {
+	// A 60-second trusted renewal tick must refresh before expiry, with enough
+	// margin for its bounded transport; immediate retries still reuse the lease.
+	if actual == proposed && state.RestrictedHostResolution.validFor(req.CubeNetworkConfig) && state.RestrictedHostResolution.hash() == resolved.hash() && time.Until(state.RestrictedHostResolution.ExpiresAt) > 90*time.Second {
 		return response(true), nil
 	}
 	if s.egress == nil || !s.egress.Configured() {

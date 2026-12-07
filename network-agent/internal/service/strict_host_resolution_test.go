@@ -280,3 +280,35 @@ func TestSelectedModelResolutionBindsHostExpiryAndDropsStaleIP(t *testing.T) {
 		t.Fatal("missing selected model lease accepted")
 	}
 }
+
+func TestResolutionRenewsAheadOfSixtySecondTickAndDeduplicatesImmediateRetry(t *testing.T) {
+	s, req, _, calls := strictRuntimeFixture(t)
+	oldJ, oldM := lookupRestrictedJMAPHost, lookupRestrictedModelHost
+	defer func() { lookupRestrictedJMAPHost = oldJ; lookupRestrictedModelHost = oldM }()
+	lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
+	lookupRestrictedModelHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("9.9.9.9")}, nil }
+	req.CubeNetworkConfig = strictModelPolicyFixture()
+	resolution, e := resolveRestrictedHost(context.Background(), networkPolicyHash(req.CubeNetworkConfig), req.CubeNetworkConfig)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.ExpectedResolutionHash = resolution.hash()
+	first, e := s.ReconcileNetwork(context.Background(), req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.ExpectedPolicyHash = first.PolicyHash
+	s.states[req.SandboxID].RestrictedHostResolution.ExpiresAt = time.Now().Add(60 * time.Second)
+	renewed, e := s.ReconcileNetwork(context.Background(), req)
+	if e != nil || *calls != 2 {
+		t.Fatal("60-second tick did not renew native enforcement", e, *calls)
+	}
+	expiry, e := time.Parse(time.RFC3339, renewed.ResolutionExpiresAt)
+	if e != nil || time.Until(expiry) < 90*time.Second {
+		t.Fatal("renewal retained nearly expired endpoint")
+	}
+	again, e := s.ReconcileNetwork(context.Background(), req)
+	if e != nil || *calls != 2 || again.ResolutionExpiresAt != renewed.ResolutionExpiresAt {
+		t.Fatal("immediate duplicate renewed again", e, *calls)
+	}
+}
