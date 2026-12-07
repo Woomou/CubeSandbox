@@ -68,3 +68,24 @@ func TestJMAPResolvedAddressesRemainL7Only(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedModelHostsKeepBoundedL7AndTTL(t *testing.T) {
+	no := false
+	hosts := []string{"tools.service.re8ch.com", "id.re8ch.com", "litellm.service.re8ch.com"}
+	opts := MVMOptions{AllowInternetAccess: &no, L7AllowOut: &hosts, ResolvedL7IPs: []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"}, ResolvedL7TTL: time.Minute}
+	plan, e := buildNetPolicyPlan(opts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, entry := range plan.allowOutEntries {
+		if entry.flags != netPolicyFlagL7Required || entry.expiresAtNS == 0 {
+			t.Fatal("model became ordinary/permanent permission")
+		}
+	}
+	for _, bad := range [][]string{{"tools.service.re8ch.com", "litellm.service.re8ch.com"}, {"tools.service.re8ch.com", "id.re8ch.com", "api.openai.com"}, {"tools.service.re8ch.com", "id.re8ch.com", "*.service.re8ch.com"}} {
+		opts.L7AllowOut = &bad
+		if _, e = buildNetPolicyPlan(opts); e == nil {
+			t.Fatal("unreviewed model host set accepted")
+		}
+	}
+}

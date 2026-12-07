@@ -9,6 +9,7 @@ import (
 
 const restrictedToolsHost = "tools.service.re8ch.com"
 const restrictedJMAPHost = "id.re8ch.com"
+const restrictedModelHost = "litellm.service.re8ch.com"
 
 func networkPolicyHash(cfg *CubeNetworkConfig) string {
 	data, _ := json.Marshal(cfg)
@@ -19,8 +20,8 @@ func networkPolicyHash(cfg *CubeNetworkConfig) string {
 // Reconciliation is deliberately narrower than sandbox creation: a caller
 // cannot turn a restricted existing VM into general network access.
 func validateRestrictedHTTPSPolicy(cfg *CubeNetworkConfig) error {
-	invalid := fmt.Errorf("only the exact tools and optional JMAP HTTPS:443 policy is supported")
-	if cfg == nil || cfg.AllowInternetAccess == nil || *cfg.AllowInternetAccess || len(cfg.AllowOut) != 0 || len(cfg.DenyOut) != 0 || (len(cfg.Rules) != 2 && len(cfg.Rules) != 3) {
+	invalid := fmt.Errorf("only the exact tools, optional JMAP and selected model HTTPS:443 policy is supported")
+	if cfg == nil || cfg.AllowInternetAccess == nil || *cfg.AllowInternetAccess || len(cfg.AllowOut) != 0 || len(cfg.DenyOut) != 0 || (len(cfg.Rules) < 2 || len(cfg.Rules) > 4) {
 		return invalid
 	}
 	names := map[string]bool{}
@@ -28,6 +29,8 @@ func validateRestrictedHTTPSPolicy(cfg *CubeNetworkConfig) error {
 		host := restrictedToolsHost
 		if i == 1 {
 			host = restrictedJMAPHost
+		} else if i == 2 {
+			host = restrictedModelHost
 		}
 		if allow == nil || allow.Match == nil || allow.Action == nil || !allow.Action.Allow || allow.Name == "" || names[allow.Name] || len(allow.Action.Inject) != 0 {
 			return invalid
