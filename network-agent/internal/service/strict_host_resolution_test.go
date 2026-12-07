@@ -238,3 +238,45 @@ func TestJMAPReconcileCASReadbackRevocationAndExpiry(t *testing.T) {
 		t.Fatal("revoked JMAP IP remained seeded")
 	}
 }
+
+func TestSelectedModelResolutionBindsHostExpiryAndDropsStaleIP(t *testing.T) {
+	oldTools, oldJmap, oldModel := lookupRestrictedHost, lookupRestrictedJMAPHost, lookupRestrictedModelHost
+	defer func() {
+		lookupRestrictedHost = oldTools
+		lookupRestrictedJMAPHost = oldJmap
+		lookupRestrictedModelHost = oldModel
+	}()
+	lookupRestrictedHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("1.1.1.1")}, nil }
+	lookupRestrictedJMAPHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
+	lookupRestrictedModelHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("9.9.9.9")}, nil }
+	cfg := strictModelPolicyFixture()
+	r, e := resolveRestrictedHost(context.Background(), networkPolicyHash(cfg), cfg)
+	if e != nil || !r.validFor(cfg) || r.hosts()[restrictedModelHost][0] != "9.9.9.9" {
+		t.Fatal("selected model resolution unavailable", e)
+	}
+	prior := r.hash()
+	r.ModelIPs = []string{"1.0.0.1"}
+	if r.hash() == prior {
+		t.Fatal("model IP omitted from commitment")
+	}
+	opts := cubeVSTapRegistration(cfg)
+	addResolutionToOptions(&opts, cfg, r)
+	if len(opts.ResolvedL7IPs) != 3 || opts.AllowOut != nil {
+		t.Fatal("model bypassed L7")
+	}
+	r.ExpiresAt = time.Now().Add(-time.Second)
+	opts = cubeVSTapRegistration(cfg)
+	addResolutionToOptions(&opts, cfg, r)
+	if len(opts.ResolvedL7IPs) != 0 {
+		t.Fatal("expired model metadata admitted")
+	}
+	lookupRestrictedModelHost = func(context.Context) ([]net.IP, error) { return []net.IP{net.ParseIP("10.0.0.1")}, nil }
+	if _, e = resolveRestrictedHost(context.Background(), networkPolicyHash(cfg), cfg); e == nil {
+		t.Fatal("model private DNS result accepted")
+	}
+	r.ExpiresAt = time.Now().Add(time.Minute)
+	r.ModelIPs = nil
+	if r.validFor(cfg) {
+		t.Fatal("missing selected model lease accepted")
+	}
+}

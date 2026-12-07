@@ -23,7 +23,12 @@ var lookupRestrictedJMAPHost = func(ctx context.Context) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip4", restrictedJMAPHost)
 }
 
+var lookupRestrictedModelHost = func(ctx context.Context) ([]net.IP, error) {
+	return net.DefaultResolver.LookupIP(ctx, "ip4", restrictedModelHost)
+}
+
 type restrictedHostResolution struct {
+	ModelIPs   []string  `json:"modelIPs,omitempty"`
 	JMAPIPs    []string  `json:"jmapIPs,omitempty"`
 	Host       string    `json:"host"`
 	PolicyHash string    `json:"policyHash"`
@@ -39,15 +44,18 @@ func (r *restrictedHostResolution) hash() string {
 	if len(r.JMAPIPs) > 0 {
 		parts = append(parts, restrictedJMAPHost, r.JMAPIPs)
 	}
+	if len(r.ModelIPs) > 0 {
+		parts = append(parts, restrictedModelHost, r.ModelIPs)
+	}
 	data, _ := json.Marshal(parts)
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 func (r *restrictedHostResolution) valid(policy string) bool {
-	if r == nil || r.Host != restrictedToolsHost || r.PolicyHash != policy || !r.ExpiresAt.After(time.Now()) || time.Until(r.ExpiresAt) > restrictedResolutionTTL || len(r.IPs) == 0 || len(r.IPs) > 4 || len(r.JMAPIPs) > 4 {
+	if r == nil || r.Host != restrictedToolsHost || r.PolicyHash != policy || !r.ExpiresAt.After(time.Now()) || time.Until(r.ExpiresAt) > restrictedResolutionTTL || len(r.IPs) == 0 || len(r.IPs) > 4 || len(r.JMAPIPs) > 4 || len(r.ModelIPs) > 4 || (len(r.ModelIPs) > 0 && len(r.JMAPIPs) == 0) {
 		return false
 	}
-	for _, ip := range append(append([]string(nil), r.IPs...), r.JMAPIPs...) {
+	for _, ip := range r.addresses() {
 		if !cubevs.PublicIPv4(ip) {
 			return false
 		}
@@ -55,7 +63,7 @@ func (r *restrictedHostResolution) valid(policy string) bool {
 	return true
 }
 func (r *restrictedHostResolution) validFor(cfg *CubeNetworkConfig) bool {
-	return validateRestrictedHTTPSPolicy(cfg) == nil && r.valid(networkPolicyHash(cfg)) && (len(cfg.Rules) == 3) == (len(r.JMAPIPs) > 0)
+	return validateRestrictedHTTPSPolicy(cfg) == nil && r.valid(networkPolicyHash(cfg)) && (len(cfg.Rules) >= 3) == (len(r.JMAPIPs) > 0) && (len(cfg.Rules) == 4) == (len(r.ModelIPs) > 0)
 }
 func (r *restrictedHostResolution) hosts() map[string][]string {
 	if r == nil {
@@ -65,6 +73,9 @@ func (r *restrictedHostResolution) hosts() map[string][]string {
 	if len(r.JMAPIPs) > 0 {
 		out[restrictedJMAPHost] = append([]string(nil), r.JMAPIPs...)
 	}
+	if len(r.ModelIPs) > 0 {
+		out[restrictedModelHost] = append([]string(nil), r.ModelIPs...)
+	}
 	return out
 }
 func resolveRestrictedHost(ctx context.Context, policy string, configs ...*CubeNetworkConfig) (*restrictedHostResolution, error) {
@@ -73,8 +84,14 @@ func resolveRestrictedHost(ctx context.Context, policy string, configs ...*CubeN
 		return nil, err
 	}
 	result := &restrictedHostResolution{Host: restrictedToolsHost, PolicyHash: policy, IPs: tools, ExpiresAt: time.Now().Add(restrictedResolutionTTL)}
-	if len(configs) > 0 && len(configs[0].Rules) == 3 {
+	if len(configs) > 0 && len(configs[0].Rules) >= 3 {
 		result.JMAPIPs, err = resolveRestrictedIPs(ctx, lookupRestrictedJMAPHost)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(configs) > 0 && len(configs[0].Rules) == 4 {
+		result.ModelIPs, err = resolveRestrictedIPs(ctx, lookupRestrictedModelHost)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +129,7 @@ func addResolutionToOptions(opts *cubevs.MVMOptions, cfg *CubeNetworkConfig, r *
 	}
 	opts.ResolvedL7IPs = nil
 	set := map[string]bool{}
-	for _, ip := range append(append([]string(nil), r.IPs...), r.JMAPIPs...) {
+	for _, ip := range r.addresses() {
 		set[ip] = true
 	}
 	for ip := range set {
@@ -120,4 +137,10 @@ func addResolutionToOptions(opts *cubevs.MVMOptions, cfg *CubeNetworkConfig, r *
 	}
 	sort.Strings(opts.ResolvedL7IPs)
 	opts.ResolvedL7TTL = time.Until(r.ExpiresAt)
+}
+
+func (r *restrictedHostResolution) addresses() []string {
+	out := append([]string(nil), r.IPs...)
+	out = append(out, r.JMAPIPs...)
+	return append(out, r.ModelIPs...)
 }

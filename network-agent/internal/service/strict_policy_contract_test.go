@@ -93,3 +93,39 @@ func TestStrictJMAPPolicyOnlyAddsExactHTTPSHost(t *testing.T) {
 		t.Fatal("catch-all allow accepted")
 	}
 }
+
+func strictModelPolicyFixture() *CubeNetworkConfig {
+	cfg := strictJMAPPolicyFixture()
+	extra := cloneCubeNetworkConfig(cfg).Rules[0]
+	extra.Name = "model-https"
+	host := restrictedModelHost
+	extra.Match.SNI = &host
+	extra.Match.Host = &host
+	cfg.Rules = append(cfg.Rules[:2], extra, cfg.Rules[2])
+	return cfg
+}
+func TestStrictModelPolicyAddsOnlySelectedModelHTTPS(t *testing.T) {
+	if err := validateRestrictedHTTPSPolicy(strictModelPolicyFixture()); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"api.openai.com", "*.service.re8ch.com", "litellm.service.re8ch.com.evil.test", "id.re8ch.com", "10.0.0.1"} {
+		cfg := strictModelPolicyFixture()
+		cfg.Rules[2].Match.SNI = &host
+		cfg.Rules[2].Match.Host = &host
+		if validateRestrictedHTTPSPolicy(cfg) == nil {
+			t.Fatal("unselected model host accepted", host)
+		}
+	}
+	for _, port := range []uint16{53, 80, 8443} {
+		cfg := strictModelPolicyFixture()
+		cfg.Rules[2].Match.Port = &port
+		if validateRestrictedHTTPSPolicy(cfg) == nil {
+			t.Fatal("model non443 accepted")
+		}
+	}
+	cfg := strictModelPolicyFixture()
+	cfg.Rules[3].Action.Allow = true
+	if validateRestrictedHTTPSPolicy(cfg) == nil {
+		t.Fatal("model policy became internet access")
+	}
+}
