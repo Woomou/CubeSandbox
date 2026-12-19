@@ -161,6 +161,16 @@ pub enum ApiError {
 }
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
 
+impl ApiError {
+    /// vm_pause_to_snapshot paused the VM but never reached vm_delete.
+    pub fn snapshot_failed_with_resident_vm(&self) -> bool {
+        matches!(
+            self,
+            Self::VmPauseToSnapshot(VmError::Snapshot(_) | VmError::SnapshotSend(_))
+        )
+    }
+}
+
 impl Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         use self::ApiError::*;
@@ -707,4 +717,20 @@ pub fn vm_add_vdpa(data: Arc<VdpaConfig>) -> ApiResult<Option<Body>> {
 
 pub fn vm_add_vsock(data: Arc<VsockConfig>) -> ApiResult<Option<Body>> {
     vm_action(VmAction::AddVsock(data))
+}
+
+#[cfg(test)]
+mod pause_error_tests {
+    use super::*;
+
+    #[test]
+    fn only_snapshot_stage_errors_prove_vm_residency() {
+        let enospc = || MigratableError::MigrateSend(std::io::Error::from_raw_os_error(28).into());
+        let failed = ApiError::VmPauseToSnapshot(VmError::SnapshotSend(enospc()));
+        assert!(failed.snapshot_failed_with_resident_vm());
+        let standalone = ApiError::VmSnapshot(VmError::SnapshotSend(enospc()));
+        assert!(!standalone.snapshot_failed_with_resident_vm());
+        let absent = ApiError::VmPauseToSnapshot(VmError::VmNotRunning);
+        assert!(!absent.snapshot_failed_with_resident_vm());
+    }
 }
