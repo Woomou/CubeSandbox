@@ -22,6 +22,11 @@ pub use cube_hypervisor::NotifyEvent;
 
 use super::config::PciDeviceInfo;
 
+pub enum PauseError {
+    Resident(String),
+    Unknown(String),
+}
+
 const CALLE_ACTION_ADD_DEV_PRE: &str = "AddDevice";
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -286,7 +291,7 @@ impl CubeHypervisor {
         ch.join().map_err(|e| format!("join ch failed:{}", e))
     }
 
-    pub async fn pause_vm_cube(&self, path: &str) -> CResult<()> {
+    pub async fn pause_vm_cube(&self, path: &str) -> Result<(), PauseError> {
         let snap_config = Arc::new(SnapshotConfig {
             destination_url: path.to_string(),
             ..Default::default()
@@ -294,8 +299,17 @@ impl CubeHypervisor {
         let ch = self.ch.as_ref().unwrap().lock().await;
         let _ = ch
             .send_request(ApiRequest::VmPauseToSnapshot(snap_config))
-            .map_err(|e| self.status_err(format!("pause vm to snapshot failed:{}", e)))?
-            .map_err(|e| self.status_err(format!("pause vm to snapshot failed:{}", e)))?;
+            .map_err(|e| {
+                PauseError::Unknown(self.status_err(format!("pause vm to snapshot failed:{}", e)))
+            })?
+            .map_err(|e| {
+                let message = self.status_err(format!("pause vm to snapshot failed:{}", e));
+                if e.snapshot_failed_with_resident_vm() {
+                    PauseError::Resident(message)
+                } else {
+                    PauseError::Unknown(message)
+                }
+            })?;
 
         Ok(())
     }

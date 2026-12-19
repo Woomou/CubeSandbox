@@ -54,7 +54,61 @@ const IVSHMEM_DEFAULT_SIZE: usize = 1 * 1024 * 1024; // 1MB
 enum SandBoxState {
     Normal,
     Paused,
+    ResidentPaused,
+    Reconnecting,
     Exited,
+}
+
+impl SandBoxState {
+    fn paused(&self) -> bool {
+        matches!(
+            self,
+            Self::Paused | Self::ResidentPaused | Self::Reconnecting
+        )
+    }
+
+    fn resume_action(&self) -> Result<ResumeAction, String> {
+        match self {
+            Self::Paused => Ok(ResumeAction::Restore),
+            Self::ResidentPaused => Ok(ResumeAction::Wake),
+            Self::Reconnecting => Ok(ResumeAction::Reconnect),
+            _ => Err("sandbox not paused".into()),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResumeAction {
+    Restore,
+    Wake,
+    Reconnect,
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn failed_snapshot_never_reads_partial_image() {
+        let state = SandBoxState::ResidentPaused;
+        assert!(state.paused());
+        assert_eq!(state.resume_action().unwrap(), ResumeAction::Wake);
+        let state = SandBoxState::Reconnecting;
+        assert!(state.paused());
+        assert_eq!(state.resume_action().unwrap(), ResumeAction::Reconnect);
+    }
+
+    #[test]
+    fn only_completed_pause_restores() {
+        assert_eq!(
+            SandBoxState::Paused.resume_action().unwrap(),
+            ResumeAction::Restore
+        );
+        for state in [SandBoxState::Normal, SandBoxState::Exited] {
+            assert!(!state.paused());
+            assert!(state.resume_action().is_err());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1245,7 +1299,7 @@ impl SandBox {
     }
     pub async fn paused(&self) -> bool {
         let state = self.state.lock().await;
-        *state == SandBoxState::Paused
+        state.paused()
     }
 
     pub async fn normal(&self) -> bool {
@@ -1254,6 +1308,7 @@ impl SandBox {
     }
 
     pub async fn pause_vm(&mut self) -> CResult<()> {
+        let snapshot_path = format!("{}/{}", PAUSE_VM_SNAPSHOT_BASE, self.id);
         {
             let mut state = self.state.lock().await;
             if *state != SandBoxState::Normal {
@@ -1263,6 +1318,7 @@ impl SandBox {
             if self.pause_vm_forbidding().await {
                 return Err(format!("sandbox pause forbidding, terminate exec tasks first").into());
             }
+            recreate_dir(&snapshot_path, "mkdir snapshot dir failed")?;
             *state = SandBoxState::Paused;
         }
 
@@ -1270,11 +1326,17 @@ impl SandBox {
 
         let ch = self.ch.as_mut().unwrap().lock().await;
 
-        let snapshot_path = format!("{}/{}", PAUSE_VM_SNAPSHOT_BASE, self.id);
-        recreate_dir(&snapshot_path, "mkdir snapshot dir failed")?;
-
-        ch.pause_vm_cube(format!("file://{}", snapshot_path).as_str())
-            .await?;
+        match ch
+            .pause_vm_cube(format!("file://{}", snapshot_path).as_str())
+            .await
+        {
+            Ok(()) => {}
+            Err(CH::PauseError::Resident(message)) => {
+                *self.state.lock().await = SandBoxState::ResidentPaused;
+                return Err(message);
+            }
+            Err(CH::PauseError::Unknown(message)) => return Err(message),
+        }
 
         //vmshutdown event
         let _ = ch
@@ -1354,27 +1416,30 @@ impl SandBox {
     }
 
     async fn resume_vm_with_config(&mut self, config: Option<RestoreConfig>) -> CResult<()> {
-        {
-            let state = self.state.lock().await;
-            if *state != SandBoxState::Paused {
-                return Err(format!("sandbox not paused").into());
-            };
+        let action = self.state.lock().await.resume_action()?;
+        if config.is_some() && action != ResumeAction::Restore {
+            return Err("cannot replace a resident VM during resume".into());
         }
-        //resume vm
-        {
-            let ch = self.ch.as_mut().unwrap().lock().await;
-            match config {
-                Some(restore_config) => {
-                    ch.resume_vm_cube_with_config(restore_config).await?;
-                }
-                None => {
-                    let resume_path = format!("{}/{}", PAUSE_VM_SNAPSHOT_BASE, self.id);
-                    ch.resume_vm_cube(format!("file://{}", resume_path).as_str())
-                        .await?;
+        match action {
+            ResumeAction::Reconnect => self.disconnect_agent(false).await?,
+            ResumeAction::Wake => {
+                let ch = self.ch.as_ref().unwrap().lock().await;
+                ch.resume_vm().await?;
+            }
+            ResumeAction::Restore => {
+                let ch = self.ch.as_ref().unwrap().lock().await;
+                match config {
+                    Some(restore_config) => ch.resume_vm_cube_with_config(restore_config).await?,
+                    None => {
+                        let resume_path = format!("{}/{}", PAUSE_VM_SNAPSHOT_BASE, self.id);
+                        ch.resume_vm_cube(format!("file://{}", resume_path).as_str())
+                            .await?;
+                    }
                 }
             }
         }
-
+        // A failed guest reconnect must not repeat a successful VMM operation.
+        *self.state.lock().await = SandBoxState::Reconnecting;
         self.connect_agent().await?;
 
         if self.client.is_none() {
@@ -1402,6 +1467,9 @@ impl SandBox {
 
         {
             let mut state = self.state.lock().await;
+            if *state != SandBoxState::Reconnecting {
+                return Err("sandbox exited while reconnecting".into());
+            }
             *state = SandBoxState::Normal;
         }
 
