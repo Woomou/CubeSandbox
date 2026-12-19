@@ -67,7 +67,7 @@ impl SandBoxState {
         )
     }
 
-    fn resume_action(&self) -> Result<ResumeAction, String> {
+    fn resume_action(&self) -> CResult<ResumeAction> {
         match self {
             Self::Paused => Ok(ResumeAction::Restore),
             Self::ResidentPaused => Ok(ResumeAction::Wake),
@@ -84,9 +84,62 @@ enum ResumeAction {
     Reconnect,
 }
 
+// Legacy pause writes a local memory image. Dirty-page images can be sparse,
+// but the worst case still needs one full guest RAM image.
+fn check_pause_capacity(memory_mib: u64, available_bytes: u64) -> CResult<()> {
+    let required = memory_mib
+        .checked_mul(1024 * 1024)
+        .filter(|size| *size > 0)
+        .ok_or_else(|| format!("invalid pause memory size: {} MiB", memory_mib))?;
+    if available_bytes < required {
+        return Err(format!(
+            "insufficient pause snapshot space: available={} required={} bytes",
+            available_bytes, required
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_pause_dir(path: &str, memory_mib: u64) -> CResult<()> {
+    let base = std::path::Path::new(path)
+        .parent()
+        .ok_or("missing pause snapshot base")?;
+    stdfs::create_dir_all(base).map_err(|e| format!("mkdir pause base failed: {}", e))?;
+    let stats = nix::sys::statvfs::statvfs(base)
+        .map_err(|e| format!("statvfs pause base failed: {}", e))?;
+    check_pause_capacity(
+        memory_mib,
+        stats
+            .blocks_available()
+            .saturating_mul(stats.fragment_size()),
+    )?;
+    recreate_dir(path, "mkdir snapshot dir failed")
+}
+
 #[cfg(test)]
 mod resume_tests {
     use super::*;
+
+    #[test]
+    fn capacity_uses_bytes_and_checks_overflow() {
+        assert!(check_pause_capacity(2, 2 * 1024 * 1024 - 1).is_err());
+        assert!(check_pause_capacity(2, 2 * 1024 * 1024).is_ok());
+        assert!(check_pause_capacity(0, u64::MAX).is_err());
+        assert!(check_pause_capacity(u64::MAX, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn insufficient_capacity_preserves_checkpoint() {
+        let path = std::env::temp_dir().join(format!("pause-test-{}", std::process::id()));
+        stdfs::create_dir(&path).unwrap();
+        let marker = path.join("checkpoint");
+        stdfs::write(&marker, "retained").unwrap();
+        let error =
+            prepare_pause_dir(path.to_str().unwrap(), u64::MAX / (1024 * 1024)).unwrap_err();
+        assert!(error.contains("insufficient pause snapshot space"));
+        assert_eq!(stdfs::read_to_string(&marker).unwrap(), "retained");
+        stdfs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn failed_snapshot_never_reads_partial_image() {
@@ -1318,7 +1371,10 @@ impl SandBox {
             if self.pause_vm_forbidding().await {
                 return Err(format!("sandbox pause forbidding, terminate exec tasks first").into());
             }
-            recreate_dir(&snapshot_path, "mkdir snapshot dir failed")?;
+            prepare_pause_dir(
+                &snapshot_path,
+                self.conf.vm_res.memory.max(self.conf.vm_res.snap_memory),
+            )?;
             *state = SandBoxState::Paused;
         }
 
